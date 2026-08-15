@@ -21,6 +21,18 @@ if (-not (Test-Path "dist\PDFMasterPro\PDFMasterPro.exe")) {
     throw "Paketleme basarisiz: exe uretilmedi."
 }
 
+# Internetten indirilen zip'lerde Windows MOTW engeli .NET dll'lerini bloklar;
+# kullanici icin tek tiklik cozum bat'i pakete ekle
+$bat = @"
+@echo off
+rem Ilk calistirma yardimcisi: Windows'un internetten indirilen dosyalara
+rem koydugu engeli (Mark of the Web) kaldirir ve uygulamayi baslatir.
+rem Sonraki acilislarda dogrudan PDFMasterPro.exe kullanabilirsiniz.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath '%~dp0' -Recurse -File | Unblock-File"
+start "" "%~dp0PDFMasterPro.exe"
+"@
+Set-Content -Path "dist\PDFMasterPro\Baslat.bat" -Value $bat -Encoding ascii
+
 # PyInstaller dosya tanitici(lari)ni birakmadan zip denenirse kilit hatasi olur - yeniden dene
 $attempt = 0
 while ($true) {

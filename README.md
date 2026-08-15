@@ -8,8 +8,14 @@ arka plan worker'larında çalışır. Dosya boyutu sınırı ve işlem kotası 
 ## İndirme
 
 **Seçenek 1 — Hazır uygulama (Python gerekmez):**
-[Releases](../../releases) sayfasından `PDFMasterPro-win64.zip` dosyasını indirin,
-bir klasöre çıkarın ve `PDFMasterPro.exe`'yi çalıştırın.
+[Releases](../../releases) sayfasından `PDFMasterPro-win64.zip` dosyasını indirin
+("Source code" arşivleri değil), zip'e sağ tıklayıp **Özellikler → Engellemeyi kaldır**
+işaretleyin, klasöre çıkarın ve `PDFMasterPro.exe`'yi çalıştırın.
+
+> **"Python.Runtime" hatası alıyorsanız:** Windows, internetten indirilen dosyaları
+> engeller (Mark of the Web) ve .NET bileşeni yüklenemez. Çözüm: klasördeki
+> `Baslat.bat` dosyasını bir kez çalıştırın — engeli kaldırıp uygulamayı açar.
+> Sonraki açılışlarda doğrudan exe kullanılabilir.
 
 **Seçenek 2 — Kaynak koddan (Python 3.11+ gerekir):**
 

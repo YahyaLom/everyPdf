@@ -45,3 +45,17 @@ jobs:
         with:
           files: dist/PDFMasterPro-win64.zip
           generate_release_notes: true
+          body: |
+            ## İndirme ve Kurulum
+
+            **Aşağıdaki Assets bölümünden `PDFMasterPro-win64.zip` dosyasını indirin.**
+            ("Source code" arşivleri GitHub'ın otomatik eklediği kaynak kod kopyalarıdır; geliştiriciler içindir.)
+
+            1. İndirilen zip'e sağ tıklayın → **Özellikler** → **Engellemeyi kaldır** (Unblock) kutusunu işaretleyin → Tamam
+            2. Zip'i bir klasöre çıkarın
+            3. `PDFMasterPro.exe`'yi çalıştırın
+
+            > 1. adımı atladıysanız uygulama "Python.Runtime" hatası verir — bu durumda
+            > klasördeki **`Baslat.bat`** dosyasını bir kez çalıştırmanız yeterlidir.
+            > Python kurulumu gerekmez. İlk açılışta SmartScreen uyarısı çıkarsa
+            > "Ek bilgi → Yine de çalıştır" seçin.
