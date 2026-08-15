@@ -1,0 +1,35 @@
+# PDF Master Pro - %100 yerel PDF arac seti
+# Cekirdek motorlar
+PyMuPDF>=1.24.0          # fitz: render, merge, split, rotate, crop, watermark, redact, metadata
+pypdf>=4.0.0             # yardimci PDF islemleri
+pikepdf>=8.0.0           # QPDF bindings: sifreleme (AES-256), unlock, linearize, repair
+
+# Donusum motorlari
+pdf2docx>=0.5.8          # PDF -> Word
+pdfplumber>=0.11.0       # PDF -> Excel (tablo tespiti)
+openpyxl>=3.1.0          # .xlsx yazimi
+python-pptx>=0.6.23      # PDF -> PowerPoint
+img2pdf>=0.5.1           # Gorsel -> PDF (kayipsiz)
+Pillow>=10.0.0           # gorsel isleme, compare diff
+xhtml2pdf>=0.2.15        # HTML/Markdown -> PDF (saf python)
+markdown>=3.5            # Markdown -> HTML
+EbookLib>=0.18           # PDF -> EPUB
+
+# Guvenlik & imza
+pyhanko>=0.21.0          # PFX/P12 dijital imza
+cryptography>=42.0.0
+
+# OCR (tesseract binary'si ayrica kurulmali - uygulama otomatik tespit eder)
+pytesseract>=0.3.10
+
+# MS Office COM yedek motoru (yalnizca Windows, opsiyonel)
+comtypes>=1.2.0; sys_platform == "win32"
+
+# Uygulama katmani
+fastapi>=0.110.0
+uvicorn>=0.29.0
+pywebview>=5.0
+python-multipart>=0.0.9
+
+# Test
+pytest>=8.0.0

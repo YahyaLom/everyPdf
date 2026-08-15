@@ -1,0 +1,47 @@
+# v* etiketi push'lanınca: testleri koşar, Windows exe paketler, GitHub Release'e yükler.
+# Elle tetiklemek için: Actions sekmesi > Build & Release > Run workflow
+name: Build & Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: windows-latest # UDF testleri Windows sistem fontlarina dayanir
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest tests -q
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Exe paketle
+        run: powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
+      - name: Artefakt yukle (her calismada)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFMasterPro-win64
+          path: dist/PDFMasterPro-win64.zip
+      - name: Release olustur (yalniz v* etiketinde)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/PDFMasterPro-win64.zip
+          generate_release_notes: true

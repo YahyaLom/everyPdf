@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF Master Pro</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/logo.svg" />
+  <link rel="stylesheet" href="/css/tokens.css?v=3" />
+  <link rel="stylesheet" href="/css/app.css?v=3" />
+</head>
+<body>
+  <div class="shell">
+    <nav class="sidebar" id="sidebar" aria-label="Ana gezinme"></nav>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="search-wrap">
+          <span id="search-icon"></span>
+          <input
+            id="search-input"
+            class="search-input"
+            type="text"
+            placeholder="Araçlarda ara..."
+            aria-label="Araçlarda ara"
+            autocomplete="off"
+          />
+          <span class="search-kbd">Ctrl K</span>
+          <div id="search-results" class="search-results" style="display: none"></div>
+        </div>
+        <div class="grow"></div>
+        <div class="offline-badge" title="Dosyalarınız bilgisayarınızdan çıkmaz.">
+          <span class="dot"></span>
+          <span class="lbl">Yerel çalışıyor</span>
+        </div>
+        <button id="theme-toggle" class="icon-btn" aria-label="Tema değiştir" title="Tema değiştir"></button>
+      </header>
+
+      <main class="content">
+        <div id="page-root"></div>
+      </main>
+    </div>
+  </div>
+
+  <script src="/js/icons.js?v=3"></script>
+  <script src="/js/api.js?v=3"></script>
+  <script src="/js/components.js?v=3"></script>
+  <script src="/js/pages.js?v=3"></script>
+  <script src="/js/app.js?v=3"></script>
+  <script>
+    document.getElementById("search-icon").innerHTML = icon("search");
+  </script>
+</body>
+</html>
