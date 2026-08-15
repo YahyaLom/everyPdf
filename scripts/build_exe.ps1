@@ -20,5 +20,18 @@ if (-not (Test-Path $py)) { $py = "python" }
 if (-not (Test-Path "dist\PDFMasterPro\PDFMasterPro.exe")) {
     throw "Paketleme basarisiz: exe uretilmedi."
 }
-Compress-Archive -Path "dist\PDFMasterPro\*" -DestinationPath "dist\PDFMasterPro-win64.zip" -Force
+
+# PyInstaller dosya tanitici(lari)ni birakmadan zip denenirse kilit hatasi olur - yeniden dene
+$attempt = 0
+while ($true) {
+    try {
+        Compress-Archive -Path "dist\PDFMasterPro\*" -DestinationPath "dist\PDFMasterPro-win64.zip" -Force -ErrorAction Stop
+        break
+    } catch {
+        $attempt++
+        if ($attempt -ge 5) { throw }
+        Write-Host "Zip kilitli dosyaya takildi, yeniden deneniyor ($attempt/5)..."
+        Start-Sleep -Seconds 3
+    }
+}
 Write-Host "OK: dist\PDFMasterPro-win64.zip hazir" -ForegroundColor Green
