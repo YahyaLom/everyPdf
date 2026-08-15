@@ -22,6 +22,17 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.backend import tempfiles  # noqa: E402
 
+
+def _ensure_std_streams() -> None:
+    """PyInstaller --windowed modunda stdout/stderr None olur; uvicorn ve
+    print kullanan kütüphaneler çöker. Boş akışları devnull ile doldur."""
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+
+
+_ensure_std_streams()
+
 APP_TITLE = "PDF Master Pro"
 ICON_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app.ico")
 
@@ -60,7 +71,10 @@ def _start_server(port: int) -> threading.Thread:
 
     from app.backend.server import app as fastapi_app
 
-    config = uvicorn.Config(fastapi_app, host="127.0.0.1", port=port, log_level="warning")
+    # log_config=None: uvicorn'un dictConfig kurulumunu atla — penceresiz (--windowed)
+    # exe'de TTY yokken formatter kurulumu ValueError ile çöker
+    config = uvicorn.Config(fastapi_app, host="127.0.0.1", port=port,
+                            log_level="warning", log_config=None)
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True, name="api-server")
     thread.start()
