@@ -1,5 +1,11 @@
 """PDF Master Pro — giriş noktası.
 
+Copyright (C) 2026 Yahya Haliloğlu
+Bu program özgür yazılımdır; GNU Affero Genel Kamu Lisansı sürüm 3 (veya daha
+sonraki bir sürümü) koşulları altında dağıtılır ve HİÇBİR GARANTİ VERİLMEZ.
+Ayrıntılar için depodaki LICENSE dosyasına bakınız.
+Kaynak kod: https://github.com/YahyaLom/everyPdf
+
 Uvicorn'u arka plan thread'inde 127.0.0.1'de başlatır, pywebview ile
 native masaüstü penceresi açar. Native dosya diyalogları JS köprüsüyle
 (window.pywebview.api) frontend'e sunulur.

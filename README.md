@@ -99,6 +99,36 @@ winget install ArtifexSoftware.GhostScript     # PDF/A + daha güçlü sıkışt
 winget install TheDocumentFoundation.LibreOffice  # Office → PDF (MS Office varsa gerekmez)
 ```
 
+## Lisans
+
+PDF Master Pro **GNU Affero General Public License v3.0 (AGPL-3.0)** ile
+lisanslanmıştır. Tam metin: [LICENSE](LICENSE)
+
+Copyright (C) 2026 Yahya Haliloğlu
+
+> Bu program özgür yazılımdır: Free Software Foundation tarafından yayımlanan
+> GNU Affero Genel Kamu Lisansı'nın 3. sürümü ya da (tercihinize bağlı olarak)
+> daha sonraki bir sürümü koşulları altında yeniden dağıtabilir ve/veya
+> değiştirebilirsiniz. Bu program faydalı olacağı umuduyla dağıtılmaktadır;
+> ancak HİÇBİR GARANTİ VERİLMEZ — SATILABİLİRLİK veya BELİRLİ BİR AMACA
+> UYGUNLUK zımni garantisi dahi yoktur. Ayrıntılar için GNU Affero Genel Kamu
+> Lisansı'na bakınız.
+
+Pratikte bu şu anlama gelir: yazılımı özgürce kullanabilir, inceleyebilir,
+değiştirebilir ve dağıtabilirsiniz — **değiştirilmiş sürümü dağıtırsanız veya
+ağ üzerinden hizmet olarak sunarsanız kaynak kodunu da aynı lisansla
+sunmanız gerekir.**
+
+**Neden AGPL?** Uygulamanın çekirdek PDF motoru olan PyMuPDF, AGPL-3.0 ile
+dağıtılmaktadır (alternatifi Artifex'ten alınacak ticari lisanstır). AGPL bir
+bileşeni içeren ve dağıtılan bir programın tamamı da AGPL koşullarına tabi
+olduğundan, proje bu lisansı benimsemiştir.
+
+Kullanılan tüm kütüphanelerin lisans listesi: [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)
+
+> **Not:** v1.1.0 ve öncesi sürümler MIT lisansı ile yayımlanmıştı. Yayımlanmış
+> sürümlerin lisansı geri alınamaz; bu değişiklik v1.1.1 ve sonrası için geçerlidir.
+
 ## Testler
 
 ```powershell

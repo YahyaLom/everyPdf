@@ -33,6 +33,10 @@ start "" "%~dp0PDFMasterPro.exe"
 "@
 Set-Content -Path "dist\PDFMasterPro\Baslat.bat" -Value $bat -Encoding ascii
 
+# AGPL-3.0 dagitim kosulu: lisans metni paketle birlikte gitmeli
+Copy-Item -Path "LICENSE" -Destination "dist\PDFMasterPro\LICENSE.txt" -Force
+Copy-Item -Path "THIRD-PARTY-LICENSES.md" -Destination "dist\PDFMasterPro\THIRD-PARTY-LICENSES.md" -Force
+
 # PyInstaller dosya tanitici(lari)ni birakmadan zip denenirse kilit hatasi olur - yeniden dene
 $attempt = 0
 while ($true) {
