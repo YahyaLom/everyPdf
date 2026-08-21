@@ -4,10 +4,15 @@ Kapsam (şartname Aşama 5):
 - mutlu yol: merge, split, rotate, crop, extract, organize, images, text,
   compress, protect/unlock, watermark, page numbers, redact, metadata,
   repair, linearize, compare, excel, word, pptx, epub, html, img2pdf
+- önizleme: PDF kapak/sayfa ve görsel thumbnail'ları, parola kapsamlı önbellek
+- kısayol: masaüstü/Başlat menüsü .lnk oluşturma, okuma, güvenli silme
+- dosya adı: yasak karakter/uzantı temizliği, Farklı Kaydet uzantı güvencesi
 - hata yolları: bozuk PDF, yanlış parola, geçersiz aralık, eksik bağımlılık
 """
 from __future__ import annotations
 
+import io
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -17,7 +22,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.backend import settings
+from app.backend import server, settings, shortcuts
 from app.backend.errors import (
     CorruptPdfError,
     EncryptedPdfError,
@@ -27,7 +32,16 @@ from app.backend.errors import (
     WrongPasswordError,
 )
 from app.backend.pdfio import open_pdf, parse_page_range
-from app.backend.tools import convert_from, convert_to, optimize, organize, security, smart
+from app.backend.tempfiles import safe_stem, unique_output_path
+from app.backend.tools import (
+    convert_from,
+    convert_to,
+    optimize,
+    organize,
+    preview,
+    security,
+    smart,
+)
 
 
 class Ctx:
@@ -547,3 +561,245 @@ def test_job_cancel(outdir):
     while time.time() < deadline and job.status != "cancelled":
         time.sleep(0.05)
     assert job.status == "cancelled"
+
+
+# ---------------- önizleme (thumbnail) ----------------
+def _png_width(data: bytes) -> int:
+    from PIL import Image
+
+    im = Image.open(io.BytesIO(data))
+    assert im.format == "PNG"
+    return im.width
+
+
+def test_thumbnail_pdf_pages(tmp_path):
+    src = make_pdf(tmp_path / "belge.pdf", pages=3)
+    assert preview.page_count(str(src)) == {
+        "page_count": 3, "needs_password": False, "kind": "pdf",
+    }
+    assert _png_width(preview.render_thumbnail(str(src), 0, 160)) == 160
+    assert _png_width(preview.render_thumbnail(str(src), 2, 240)) == 240
+    with pytest.raises(PdfToolError):
+        preview.render_thumbnail(str(src), 9, 160)
+
+
+def test_thumbnail_images(tmp_path):
+    from PIL import Image
+
+    wide = tmp_path / "genis.png"
+    Image.new("RGB", (800, 400), (10, 90, 180)).save(wide)
+    assert _png_width(preview.render_thumbnail(str(wide), 0, 200)) == 200
+    # küçük görsel büyütülmez
+    small = tmp_path / "kucuk.png"
+    Image.new("RGB", (60, 60)).save(small)
+    assert _png_width(preview.render_thumbnail(str(small), 0, 400)) == 60
+    # CMYK ve palet modları PNG'ye çevrilir
+    cmyk = tmp_path / "cmyk.jpg"
+    Image.new("CMYK", (300, 200)).save(cmyk)
+    assert _png_width(preview.render_thumbnail(str(cmyk), 0, 150)) == 150
+
+    info = preview.page_count(str(wide))
+    assert info["kind"] == "image" and (info["width"], info["height"]) == (800, 400)
+
+
+def test_thumbnail_cache_is_password_scoped(tmp_path):
+    """Parolayla üretilen önizleme, parolasız isteğe önbellekten servis edilmemeli."""
+    src = make_pdf(tmp_path / "acik.pdf", pages=1)
+    locked = tmp_path / "kilitli.pdf"
+    doc = fitz.open(src)
+    doc.save(locked, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="parola")
+    doc.close()
+
+    assert _png_width(preview.render_thumbnail(str(locked), 0, 170, "parola")) == 170
+    with pytest.raises(EncryptedPdfError):
+        preview.render_thumbnail(str(locked), 0, 170)
+
+
+def test_previewable_extensions():
+    assert preview.is_previewable("a.PDF") and preview.is_previewable("b.JPEG")
+    assert not preview.is_previewable("c.docx")
+    assert ".pdf" in preview.PREVIEW_EXTS and ".png" in preview.PREVIEW_EXTS
+
+
+# ---------------- kısayollar ----------------
+@pytest.fixture()
+def fake_shortcut_dirs(tmp_path, monkeypatch):
+    """Kısayol konumlarını tmp'ye yönlendirir — gerçek Masaüstü'ne dokunulmaz."""
+    desktop = tmp_path / "Masaustu"
+    programs = tmp_path / "Programlar"
+    desktop.mkdir()
+    programs.mkdir()
+    monkeypatch.setitem(shortcuts.LOCATIONS, "desktop", lambda: desktop)
+    monkeypatch.setitem(shortcuts.LOCATIONS, "start_menu", lambda: programs)
+    return desktop, programs
+
+
+@pytest.mark.skipif(not shortcuts.IS_WINDOWS, reason="kısayollar yalnızca Windows'ta")
+def test_shortcut_create_read_remove(fake_shortcut_dirs):
+    desktop, _ = fake_shortcut_dirs
+    assert shortcuts.exists("desktop") is False
+
+    path = shortcuts.create("desktop")
+    assert path.is_file() and path.parent == desktop
+    assert shortcuts.exists("desktop") is True
+    # .lnk gerçekten uygulamayı gösteriyor mu?
+    expected = Path(shortcuts.launch_target()[0]).resolve()
+    assert Path(shortcuts.read_link_target(path)).resolve() == expected
+
+    shortcuts.create("desktop")  # tekrar oluşturma çoğaltmaz
+    assert len(list(desktop.glob("*.lnk"))) == 1
+
+    assert shortcuts.remove("desktop") is True
+    assert shortcuts.exists("desktop") is False
+    assert shortcuts.remove("desktop") is False
+
+
+@pytest.mark.skipif(not shortcuts.IS_WINDOWS, reason="kısayollar yalnızca Windows'ta")
+def test_shortcut_does_not_delete_foreign_link(fake_shortcut_dirs):
+    """Aynı isimde başka uygulamaya ait kısayol varsa silinmemeli."""
+    desktop, _ = fake_shortcut_dirs
+    foreign = desktop / f"{shortcuts.SHORTCUT_NAME}.lnk"
+    other = Path(os.environ["WINDIR"]) / "System32" / "notepad.exe"
+    shortcuts._write_link(foreign, str(other), "", str(other.parent), str(other))
+
+    with pytest.raises(shortcuts.ShortcutError):
+        shortcuts.remove("desktop")
+    assert foreign.is_file()
+
+
+@pytest.mark.skipif(not shortcuts.IS_WINDOWS, reason="kısayollar yalnızca Windows'ta")
+def test_shortcut_apply_touches_only_named_locations(fake_shortcut_dirs):
+    desktop, programs = fake_shortcut_dirs
+    result = shortcuts.apply({"desktop": True, "start_menu": True})
+    assert result["desktop"] and result["start_menu"] and "errors" not in result
+
+    result = shortcuts.apply({"desktop": False})   # start_menu'ye dokunulmamalı
+    assert result["desktop"] is False
+    assert result["start_menu"] is True
+    assert len(list(programs.glob("*.lnk"))) == 1
+
+
+def test_shortcut_unknown_location_rejected():
+    with pytest.raises(shortcuts.ShortcutError):
+        shortcuts.shortcut_path("telefon")
+
+
+def test_shortcut_launch_target_is_runnable():
+    target, _args, workdir, icon = shortcuts.launch_target()
+    assert Path(target).is_file()
+    assert Path(workdir).is_dir()
+    assert Path(icon.split(",")[0]).is_file()
+
+# ---------------- dosya adı / uzantı güvenliği ----------------
+@pytest.mark.parametrize(("given", "suffix", "expected"), [
+    ("Albumum", ".pdf", "Albumum"),
+    ("Albumum.pdf", ".pdf", "Albumum"),            # çift uzantı üretilmez
+    ("Albumum.PDF", ".pdf", "Albumum"),
+    ("Rapor: 2024/Q1?", ".pdf", "Rapor 2024 Q1"),  # Windows'ta yasak karakterler
+    ("CON", ".pdf", "_CON"),                       # ayrılmış aygıt adı
+    ("Rapor. ", ".pdf", "Rapor"),                  # Windows sondaki nokta/boşluğu siler
+    ("   ", ".pdf", "cikti"),
+    (".pdf", ".pdf", "cikti"),
+    ("..", ".pdf", "cikti"),
+    ("rapor.v2", ".pdf", "rapor.v2"),              # uzantı olmayan nokta korunur
+])
+def test_safe_stem(given, suffix, expected):
+    assert safe_stem(given, suffix) == expected
+
+
+def test_safe_stem_truncates_long_names():
+    assert len(safe_stem("A" * 400, ".pdf")) == 120
+
+
+@pytest.mark.parametrize("evil", ["..\\..\\kacan", "C:/Windows/evil", "..",
+                                  "....", "\\\\sunucu\\pay\\x"])
+def test_output_never_escapes_directory(tmp_path, evil):
+    """Kullanıcının yazdığı ad çıktıyı seçilen klasörün dışına taşıyamaz."""
+    out = unique_output_path(tmp_path, evil, ".pdf")
+    assert out.parent.resolve() == tmp_path.resolve()
+
+
+def test_tool_output_name_with_forbidden_chars(tmp_path):
+    """Yasak karakterli çıktı adı ham OSError yerine temizlenmiş dosya üretir."""
+    srcs = [f(make_pdf(tmp_path / f"a{i}.pdf", pages=1)) for i in range(2)]
+    res = organize.merge(Ctx(), {"files": srcs, "output_dir": str(tmp_path / "out"),
+                                 "output_name": "Birlesik: 2024/rapor"})
+    out = Path(res["outputs"][0])
+    assert out.is_file() and out.name == "Birlesik 2024 rapor.pdf"
+
+
+def test_tool_output_name_no_double_extension(tmp_path):
+    srcs = [f(make_pdf(tmp_path / f"b{i}.pdf", pages=1)) for i in range(2)]
+    res = organize.merge(Ctx(), {"files": srcs, "output_dir": str(tmp_path / "out"),
+                                 "output_name": "Rapor.pdf"})
+    assert Path(res["outputs"][0]).name == "Rapor.pdf"
+
+
+# --- Farklı Kaydet: kullanıcı uzantıyı silerse dosya açılamaz hale gelirdi ---
+def test_savecopy_restores_missing_extension(tmp_path):
+    src = make_pdf(tmp_path / "kaynak.pdf", pages=1)
+    dest = tmp_path / "benim dosyam"          # kullanıcı uzantıyı sildi
+    result = server.save_copy(server.SaveCopyRequest(src=str(src), dest=str(dest)))
+    final = Path(result["path"])
+    assert final.name == "benim dosyam.pdf"
+    assert final.is_file() and final.stat().st_size == src.stat().st_size
+    assert not dest.exists()                   # uzantısız dosya bırakılmadı
+
+
+def test_savecopy_keeps_explicit_extension(tmp_path):
+    src = make_pdf(tmp_path / "kaynak2.pdf", pages=1)
+    dest = tmp_path / "secilen ad.pdf"
+    result = server.save_copy(server.SaveCopyRequest(src=str(src), dest=str(dest)))
+    assert Path(result["path"]).name == "secilen ad.pdf"
+
+
+def test_savecopy_does_not_overwrite_when_extension_added(tmp_path):
+    """Uzantıyı biz eklediysek kaydetme penceresi 'üzerine yaz' onayı almamıştır."""
+    src = make_pdf(tmp_path / "kaynak3.pdf", pages=1)
+    victim = tmp_path / "onemli.pdf"
+    victim.write_bytes(b"ONEMLI VERI")
+    result = server.save_copy(server.SaveCopyRequest(src=str(src),
+                                                     dest=str(tmp_path / "onemli")))
+    assert victim.read_bytes() == b"ONEMLI VERI"
+    assert Path(result["path"]).name != "onemli.pdf"
+    assert Path(result["path"]).is_file()
+
+
+def test_save_dialog_filter_is_parseable():
+    """Kaydetme penceresine verilen süzgeci pywebview ayrıştırabilmeli;
+    aksi halde diyalog 'Tüm dosyalar' ile açılır ve uzantı yeniden kaybolur."""
+    from webview.util import parse_file_type
+
+    for ext in ("pdf", "png", "docx", "xlsx", "zip", "epub"):
+        _desc, pattern = parse_file_type(f"{ext.upper()} dosyası (*.{ext})")
+        assert pattern == f"*.{ext}"
+
+
+def test_savecopy_name_with_dot_keeps_real_extension(tmp_path):
+    """'Tatil 14.11.36' gibi noktalı adlarda Windows noktadan sonrasını uzantı
+    sanar ve .pdf eklemez; dosya açılamaz hale gelirdi."""
+    src = make_pdf(tmp_path / "kaynak4.pdf", pages=1)
+    result = server.save_copy(server.SaveCopyRequest(
+        src=str(src), dest=str(tmp_path / "Tatil 14.11.36")))
+    final = Path(result["path"])
+    assert final.name == "Tatil 14.11.36.pdf"
+    assert final.is_file()
+
+
+def test_savecopy_accepts_equivalent_suffix(tmp_path):
+    """.jpg çıktısı .jpeg olarak kaydedilmek istenirse ikinci uzantı eklenmez."""
+    from PIL import Image
+
+    src = tmp_path / "sayfa.jpg"
+    Image.new("RGB", (60, 60), (10, 20, 30)).save(src)
+    result = server.save_copy(server.SaveCopyRequest(
+        src=str(src), dest=str(tmp_path / "resim.jpeg")))
+    assert Path(result["path"]).name == "resim.jpeg"
+
+
+def test_savecopy_fixes_wrong_extension(tmp_path):
+    """PDF çıktısı yanlışlıkla .txt olarak kaydedilirse gerçek uzantı eklenir."""
+    src = make_pdf(tmp_path / "kaynak5.pdf", pages=1)
+    result = server.save_copy(server.SaveCopyRequest(
+        src=str(src), dest=str(tmp_path / "rapor.txt")))
+    assert Path(result["path"]).name == "rapor.txt.pdf"

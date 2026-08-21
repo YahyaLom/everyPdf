@@ -6,9 +6,12 @@ Frontend (pywebview penceresi) bu API ile konuşur:
   GET  /api/deps             bağımlılık raporu
   POST /api/jobs             iş başlat      GET /api/jobs?ids=  durum (polling)
   POST /api/jobs/{id}/cancel|pause|resume
-  GET  /api/pdf/info         sayfa sayısı   GET /api/pdf/thumb  thumbnail PNG
+  GET  /api/pdf/info         sayfa sayısı   GET /api/thumb      thumbnail PNG
+                                           (PDF ilk sayfa kapağı + görsel önizleme)
   POST /api/pdf/metadata     meta veri oku
   POST /api/recent           son kullanılanlara ekle
+  GET  /api/shortcuts        masaüstü/başlat menüsü kısayol durumu
+  POST /api/shortcuts        kısayol oluştur/kaldır
 """
 from __future__ import annotations
 
@@ -19,9 +22,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import deps, settings
+from . import deps, settings, shortcuts
 from .errors import PdfToolError
 from .jobs import manager
+from .tempfiles import unique_output_path
 from .tools import preview, smart
 from .tools.registry import CATEGORIES, TOOLS, get_tool
 
@@ -46,6 +50,11 @@ class MetadataRequest(BaseModel):
     password: str = ""
 
 
+class ShortcutRequest(BaseModel):
+    desktop: bool | None = None
+    start_menu: bool | None = None
+
+
 class RecentEntry(BaseModel):
     name: str
     path: str
@@ -62,7 +71,13 @@ def _http_error(exc: PdfToolError, status: int = 400) -> HTTPException:
 # ----------------------------- API -----------------------------
 @app.get("/api/tools")
 def list_tools():
-    return {"tools": [t.to_dict() for t in TOOLS], "categories": CATEGORIES}
+    # preview_exts: arayüz, kuyrukta hangi dosyaların gerçek görselle
+    # gösterilebileceğine bu listeye bakarak karar verir.
+    return {
+        "tools": [t.to_dict() for t in TOOLS],
+        "categories": CATEGORIES,
+        "preview_exts": preview.PREVIEW_EXTS,
+    }
 
 
 @app.get("/api/settings")
@@ -136,14 +151,21 @@ def pdf_info(path: str, password: str = ""):
         raise _http_error(exc) from exc
 
 
-@app.get("/api/pdf/thumb")
-def pdf_thumbnail(path: str, page: int = 0, width: int = 160, password: str = ""):
+@app.get("/api/thumb")
+def thumbnail(path: str, page: int = 0, width: int = 160, password: str = ""):
+    """PDF sayfası veya görsel için PNG önizleme (dosya türüne göre yönlendirilir)."""
     try:
         data = preview.render_thumbnail(path, page, width, password)
     except PdfToolError as exc:
         raise _http_error(exc) from exc
     return Response(content=data, media_type="image/png",
                     headers={"Cache-Control": "max-age=3600"})
+
+
+@app.get("/api/pdf/thumb")
+def pdf_thumbnail(path: str, page: int = 0, width: int = 160, password: str = ""):
+    """Geriye dönük uyumluluk için /api/thumb takma adı."""
+    return thumbnail(path, page, width, password)
 
 
 @app.post("/api/pdf/metadata")
@@ -164,12 +186,39 @@ def add_recent(body: RecentEntry):
     return {"ok": True}
 
 
+@app.get("/api/shortcuts")
+def shortcut_status():
+    return shortcuts.status()
+
+
+@app.post("/api/shortcuts")
+def shortcut_apply(body: ShortcutRequest):
+    """Yalnızca gövdede belirtilen konumlar değiştirilir; diğerlerine dokunulmaz."""
+    desired = {k: v for k, v in body.model_dump().items() if v is not None}
+    if not desired:
+        return shortcuts.status()
+    result = shortcuts.apply(desired)
+    if not result.get("supported"):
+        raise HTTPException(400, detail={
+            "code": "shortcut_unsupported",
+            "message": result.get("reason", "Kısayol bu sistemde oluşturulamıyor."),
+        })
+    return result
+
+
 @app.get("/api/fileinfo")
 def file_info(path: str):
     p = Path(path)
     if not p.exists():
-        return {"exists": False, "name": p.name, "size": 0}
-    return {"exists": True, "name": p.name, "size": p.stat().st_size if p.is_file() else 0}
+        return {"exists": False, "name": p.name, "size": 0, "mtime": 0, "previewable": False}
+    stat = p.stat() if p.is_file() else None
+    return {
+        "exists": True,
+        "name": p.name,
+        "size": stat.st_size if stat else 0,
+        "mtime": stat.st_mtime if stat else 0,   # kuyrukta "tarihe göre sırala" için
+        "previewable": preview.is_previewable(p),
+    }
 
 
 class SaveCopyRequest(BaseModel):
@@ -177,15 +226,41 @@ class SaveCopyRequest(BaseModel):
     dest: str
 
 
+# Aynı biçimin yaygın iki yazımı — biri diğerinin yerine kabul edilir
+_EQUIVALENT_SUFFIXES = [
+    {".jpg", ".jpeg"}, {".tif", ".tiff"}, {".htm", ".html"}, {".md", ".markdown"},
+]
+
+
+def _same_kind(dest_suffix: str, src_suffix: str) -> bool:
+    """Hedef uzantısı kaynağınkiyle aynı dosya türünü mü gösteriyor?"""
+    a, b = dest_suffix.lower(), src_suffix.lower()
+    if a == b:
+        return True
+    return any(a in group and b in group for group in _EQUIVALENT_SUFFIXES)
+
+
 @app.post("/api/savecopy")
 def save_copy(body: SaveCopyRequest):
-    """Farklı Kaydet: üretilen çıktıyı kullanıcının seçtiği konuma kopyalar."""
+    """Farklı Kaydet: üretilen çıktıyı kullanıcının seçtiği konuma kopyalar.
+
+    Kullanıcı kaydetme penceresinde adı yeniden yazıp uzantıyı silerse dosya
+    Windows'ta açılamaz hale gelir; bu yüzden kaynağın uzantısı geri eklenir.
+    """
     import shutil
 
     src, dest = Path(body.src), Path(body.dest)
     if not src.is_file():
         raise HTTPException(400, detail={"code": "file_not_found",
                                          "message": "Kaynak dosya bulunamadı."})
+    if src.suffix and not _same_kind(dest.suffix, src.suffix):
+        # Uzantı yok ("albumum") ya da adın içindeki nokta uzantı sanılmış
+        # ("tatil.albumu"): her iki durumda da dosya Windows'ta açılamaz.
+        dest = dest.with_name(dest.name + src.suffix)
+        # Adı biz değiştirdiysek kaydetme penceresi "üzerine yaz" onayı almadı:
+        # var olan bir dosyayı sessizce ezmemek için benzersiz ad seç.
+        if dest.exists():
+            dest = unique_output_path(dest.parent, dest.stem, dest.suffix)
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)

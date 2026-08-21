@@ -18,6 +18,8 @@ DEFAULTS: dict = {
     "ocr_language": "tur+eng",
     "worker_count": max(2, (os.cpu_count() or 4) - 1),
     "clean_metadata_on_save": False,
+    # Kısayol sorusu ilk açılışta bir kez sorulur; cevap ne olursa olsun işaretlenir
+    "shortcut_prompted": False,
     "tesseract_path": "",           # boş = otomatik tespit
     "ghostscript_path": "",
     "libreoffice_path": "",

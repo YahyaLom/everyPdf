@@ -118,9 +118,11 @@
         if (!tool.multiple && files.length) files.length = 0;
         const entry = { name: path.split(/[\\/]/).pop(), path, size: 0, password: "" };
         files.push(entry);
+        refreshQueue();   // dosya bilgileri beklenmeden kuyrukta belirir
         try {
           const info = await API.fileInfo(path);
           entry.size = info.size;
+          entry.mtime = info.mtime || 0;   // kuyrukta tarihe göre sıralama için
         } catch (_) { /* boyut okunamadı */ }
         if (path.toLowerCase().endsWith(".pdf")) {
           try {
@@ -137,7 +139,15 @@
           } catch (err) {
             toast(entry.name + ": " + (err.detail ? err.detail.message : "dosya okunamadı"), "error");
           }
+        } else if (canPreview(path)) {
+          // Görsellerde piksel boyutunu göster — kuyrukta hangi görsel olduğu netleşir
+          try {
+            const info = await API.mediaInfo(path, "");
+            if (info.width && info.height) entry.dims = `${info.width} × ${info.height}`;
+            if (info.page_count > 1) entry.pageCount = info.page_count;
+          } catch (_) { /* önizleme meta verisi zorunlu değil */ }
         }
+        refreshQueue();
       }
       render();
     }
@@ -195,6 +205,19 @@
     }
 
     let procView = null;
+    let queueNode = null;
+
+    /* Dosya bilgisi (boyut/sayfa/önizleme) asenkron gelir; geldikçe kuyruğu tazeler.
+       Toplu eklemede art arda gelen güncellemeler tek çizime indirgenir. */
+    let queueRefreshTimer = null;
+    function refreshQueue() {
+      clearTimeout(queueRefreshTimer);
+      queueRefreshTimer = setTimeout(() => {
+        if (phase !== "setup") return;   // işlem başladıysa kuyruk zaten görünmüyor
+        if (queueNode && queueNode.isConnected) queueNode.refresh();
+        else render();
+      }, 80);
+    }
 
     function render() {
       container.innerHTML = "";
@@ -251,7 +274,12 @@
         onFiles: addFiles,
       }));
       if (files.length) {
-        main.append(FileQueue({ files, reorderable: tool.multiple, onChange: render }));
+        // reorder/sort yalnızca kuyruğu tazeler: thumbnail'lar yeniden yüklenmez.
+        queueNode = FileQueue({
+          files, reorderable: tool.multiple,
+          onChange: (reason) => (reason === "reorder" ? queueNode.refresh() : render()),
+        });
+        main.append(queueNode);
       }
       const ready = files.length >= tool.min_files;
       main.append(el("div", { class: "action-bar" },
@@ -508,6 +536,40 @@
         el("div", { class: "field" }, el("label", null, "OCR dili (tesseract kodu, örn: tur+eng)"), ocrLang),
         el("div", { class: "field" }, el("label", null, "Worker sayısı (yeniden başlatma gerektirir)"), workerInput)));
 
+    // Kısayollar — masaüstü / Başlat menüsü
+    const shortcutPanel = el("div", { class: "panel" },
+      el("h2", null, "Kısayollar"),
+      el("p", { style: "font-size:12.5px;color:var(--text-secondary);margin-bottom:14px" },
+        "Uygulamayı masaüstünden veya Başlat menüsünden tek tıkla açın."));
+    API.shortcuts().then((st) => {
+      if (!st.supported) {
+        shortcutPanel.append(el("div", { class: "empty-note" },
+          st.reason || "Bu sistemde kısayol oluşturulamıyor."));
+        return;
+      }
+      const rows = el("div", { style: "display:flex;flex-direction:column;gap:10px" });
+      shortcutPanel.append(rows);
+      for (const [key, label] of [["desktop", "Masaüstü kısayolu"],
+                                  ["start_menu", "Başlat menüsü kısayolu"]]) {
+        const input = el("input", { type: "checkbox" });
+        input.checked = !!st[key];
+        input.addEventListener("change", async () => {
+          const wanted = input.checked;
+          input.disabled = true;
+          const res = await applyShortcuts({ [key]: wanted });
+          input.disabled = false;
+          input.checked = res ? !!res[key] : !wanted;   // hata olursa eski haline dön
+        });
+        rows.append(el("label", { class: "check-row" }, input, el("span", null, label)));
+      }
+      shortcutPanel.append(el("div", {
+        style: "font-size:11.5px;color:var(--text-muted);margin-top:12px;word-break:break-all",
+        title: st.target,
+      }, "Hedef: " + st.target));
+    }).catch(() => {
+      shortcutPanel.append(el("div", { class: "empty-note" }, "Kısayol durumu okunamadı."));
+    });
+
     // Hızlı Araçlar — ana sayfa ızgarasını kullanıcı belirler
     const selectedQuick = new Set(
       (s.quick_tools && s.quick_tools.length ? s.quick_tools : state.tools.filter((t) => t.quick).map((t) => t.id)));
@@ -570,7 +632,8 @@
         "Bu motorlar isteğe bağlıdır: OCR için Tesseract, PDF/A için Ghostscript, Office dönüşümü için LibreOffice veya MS Office gerekir. Diğer tüm araçlar gömülü motorlarla çalışır."));
     });
 
-    root.append(el("div", { class: "settings-grid" }, genel, quickPanel, sistem, depPanel));
+    root.append(el("div", { class: "settings-grid" },
+      genel, shortcutPanel, quickPanel, sistem, depPanel));
   };
 
   /* ================= HAKKINDA ================= */
@@ -582,7 +645,7 @@
           el("img", { src: "/assets/logo.svg", alt: "", style: "width:44px;height:44px" }),
           el("div", null,
             el("div", { style: "font-weight:700;font-size:17px" }, "PDF Master Pro"),
-            el("div", { style: "color:var(--text-secondary);font-size:13px" }, "Sürüm 1.0.0 — %100 yerel PDF araç seti"))),
+            el("div", { style: "color:var(--text-secondary);font-size:13px" }, "Sürüm 1.1.0 — %100 yerel PDF araç seti"))),
         el("p", { style: "line-height:1.6;color:var(--text-secondary)" },
           "Tüm işlemler bilgisayarınızda gerçekleşir; hiçbir dosya veya telemetri verisi dışarı gönderilmez. " +
           "Dosya boyutu sınırı ve işlem kotası yoktur."),

@@ -52,11 +52,11 @@
   };
 
   /* ---------- Modal (§36) ---------- */
-  window.showModal = function ({ title, body, actions, onClose }) {
+  window.showModal = function ({ title, body, actions, onClose, className }) {
     const close = () => { backdrop.remove(); document.removeEventListener("keydown", esc); onClose && onClose(); };
     const esc = (e) => { if (e.key === "Escape") close(); };
     const backdrop = el("div", { class: "modal-backdrop", onClick: (e) => { if (e.target === backdrop) close(); } },
-      el("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": title },
+      el("div", { class: "modal" + (className ? " " + className : ""), role: "dialog", "aria-modal": "true", "aria-label": title },
         el("div", { class: "modal-head" },
           el("span", null, title),
           el("button", { class: "icon-btn", "aria-label": "Kapat", onClick: close, html: icon("x") })),
@@ -138,63 +138,301 @@
     return paths;
   };
 
-  /* ---------- File Queue (§26) — sürükle-bırak sıralama destekli ---------- */
+  /* ---------- Önizleme altyapısı ----------
+     Kural: kullanıcı dosyayı adından değil görüntüsünden tanır. PDF'lerde ilk
+     sayfa kapak olarak, görsellerde görselin kendisi gösterilir. Aynı bileşen
+     tüm araçlarda kullanılır (tasarım §64). */
+  const DEFAULT_PREVIEW_EXTS =
+    [".pdf", ".jpg", ".jpeg", ".png", ".webp", ".tiff", ".tif", ".bmp", ".gif"];
+
+  window.canPreview = function (path) {
+    const exts = (window.AppState && AppState.previewExts) || DEFAULT_PREVIEW_EXTS;
+    const lower = String(path || "").toLowerCase();
+    return exts.some((e) => lower.endsWith(e));
+  };
+
+  window.fileExt = function (path) {
+    return (String(path || "").split(".").pop() || "").toUpperCase().slice(0, 4);
+  };
+
+  /* Kilitli PDF'in içeriği çizilemez; önizleme yerine kilit rozeti gösterilir. */
+  function previewBlocked(file) {
+    return !!(file.needsPassword && !file.password);
+  }
+
+  /* Thumbnail kutusu: yüklenene kadar iskelet, başarısızsa uzantı rozetine düşer. */
+  window.FileThumb = function (file, opts) {
+    const { width, page, className } = opts || {};
+    const box = el("div", { class: "thumb-box" + (className ? " " + className : "") });
+    if (previewBlocked(file)) {
+      box.classList.add("no-preview");
+      box.append(el("div", { class: "ext-badge lock", html: icon("lock") }));
+      return box;
+    }
+    if (!canPreview(file.path)) {
+      box.classList.add("no-preview");
+      box.append(el("div", { class: "ext-badge" }, fileExt(file.path)));
+      return box;
+    }
+    box.classList.add("loading");
+    const img = el("img", {
+      alt: file.name + " önizlemesi", loading: "lazy", decoding: "async", draggable: "false",
+    });
+    img.addEventListener("load", () => box.classList.remove("loading"));
+    img.addEventListener("error", () => {
+      box.classList.remove("loading");
+      box.classList.add("no-preview");
+      img.remove();
+      box.append(el("div", { class: "ext-badge" }, fileExt(file.path)));
+    });
+    img.src = API.thumbUrl(file.path, page || 0, width || 160, file.password);
+    box.append(img);
+    return box;
+  };
+
+  /* Büyük önizleme: çok sayfalı PDF'lerde ok tuşlarıyla sayfa gezinme. */
+  window.showFilePreview = function (file) {
+    const total = Math.max(1, file.pageCount || 1);
+    let page = 0;
+    const img = el("img", { class: "preview-img", alt: file.name, draggable: "false" });
+    const counter = el("span", { class: "preview-counter" });
+    const prev = el("button", { class: "icon-btn", title: "Önceki sayfa", "aria-label": "Önceki sayfa", html: icon("chevronLeft") });
+    const next = el("button", { class: "icon-btn", title: "Sonraki sayfa", "aria-label": "Sonraki sayfa", html: icon("chevronRight") });
+
+    function show() {
+      img.src = API.thumbUrl(file.path, page, 900, file.password);
+      counter.textContent = `${page + 1} / ${total}`;
+      prev.disabled = page === 0;
+      next.disabled = page >= total - 1;
+    }
+    prev.addEventListener("click", () => { if (page > 0) { page--; show(); } });
+    next.addEventListener("click", () => { if (page < total - 1) { page++; show(); } });
+    show();
+
+    const keys = (e) => {
+      if (e.key === "ArrowLeft") { e.preventDefault(); prev.click(); }
+      if (e.key === "ArrowRight") { e.preventDefault(); next.click(); }
+    };
+    if (total > 1) document.addEventListener("keydown", keys);
+
+    return showModal({
+      title: file.name,
+      className: "modal-wide",
+      body: el("div", { class: "preview-body" },
+        el("div", { class: "preview-stage" }, img),
+        total > 1 ? el("div", { class: "preview-nav" }, prev, counter, next) : null),
+      actions: [{ label: "Kapat", variant: "btn-secondary" }],
+      onClose: () => document.removeEventListener("keydown", keys),
+    });
+  };
+
+  /* ---------- File Queue (§26) — önizlemeli ızgara + liste, sürükle-bırak sıralama ---------- */
+  const QUEUE_VIEW_KEY = "pmp.queue-view";
+  const QUEUE_SORTS = [
+    { value: "manual", label: "Elle sıralama" },
+    { value: "name-asc", label: "Ad (A → Z)" },
+    { value: "name-desc", label: "Ad (Z → A)" },
+    { value: "date-asc", label: "Tarih (eski → yeni)" },
+    { value: "date-desc", label: "Tarih (yeni → eski)" },
+    { value: "size-asc", label: "Boyut (küçük → büyük)" },
+    { value: "size-desc", label: "Boyut (büyük → küçük)" },
+  ];
+  /* numeric:true — "sayfa2" < "sayfa10" doğal sıralaması (taranmış sayfa setleri için) */
+  const nameCollator = new Intl.Collator("tr", { numeric: true, sensitivity: "base" });
+
+  function storedView() {
+    try { return localStorage.getItem(QUEUE_VIEW_KEY) || ""; } catch (_) { return ""; }
+  }
+  function storeView(v) {
+    try { localStorage.setItem(QUEUE_VIEW_KEY, v); } catch (_) { /* depolama kapalı */ }
+  }
+
   window.FileQueue = function ({ files, onChange, reorderable }) {
     const wrap = el("div", { class: "file-queue" });
-    function render() {
-      wrap.innerHTML = "";
-      wrap.append(el("div", { class: "file-queue-header" },
-        el("span", null, "Dosyalar"),
-        el("span", { class: "count" }, files.length + " dosya")));
-      files.forEach((f, i) => {
-        const ext = (f.path.split(".").pop() || "").toUpperCase().slice(0, 4);
-        const row = el("div", { class: "file-row", draggable: reorderable ? "true" : "false" },
-          el("div", { class: "file-badge" }, ext),
-          el("div", { class: "meta" },
-            el("div", { class: "name", title: f.path }, f.name),
-            el("div", { class: "size" },
-              formatSize(f.size),
-              f.pageCount ? ` · ${f.pageCount} sayfa` : "",
-              f.needsPassword && !f.password
-                ? el("span", { class: "lock-note" }, " · ", el("span", { html: icon("lock") }), " parola gerekli")
-                : "")),
-          el("div", { class: "actions" },
-            reorderable && el("button", {
-              class: "icon-btn", "aria-label": "Yukarı taşı", title: "Yukarı taşı",
-              html: icon("arrowUp"), disabled: i === 0 ? "true" : null,
-              onClick: () => { if (i > 0) { [files[i - 1], files[i]] = [files[i], files[i - 1]]; onChange(); } },
-            }),
-            reorderable && el("button", {
-              class: "icon-btn", "aria-label": "Aşağı taşı", title: "Aşağı taşı",
-              html: icon("arrowDown"), disabled: i === files.length - 1 ? "true" : null,
-              onClick: () => { if (i < files.length - 1) { [files[i + 1], files[i]] = [files[i], files[i + 1]]; onChange(); } },
-            }),
-            el("button", {
-              class: "icon-btn", "aria-label": "Kaldır", title: "Kaldır", html: icon("trash"),
-              onClick: () => { files.splice(i, 1); onChange(); },
-            })));
-        if (reorderable) {
-          row.addEventListener("dragstart", (e) => {
-            e.dataTransfer.setData("text/x-queue-index", String(i));
-            row.classList.add("dragging");
-          });
-          row.addEventListener("dragend", () => row.classList.remove("dragging"));
-          row.addEventListener("dragover", (e) => {
-            if (e.dataTransfer.types.includes("text/x-queue-index")) e.preventDefault();
-          });
-          row.addEventListener("drop", (e) => {
-            const from = parseInt(e.dataTransfer.getData("text/x-queue-index"), 10);
-            if (Number.isInteger(from) && from !== i) {
-              e.preventDefault(); e.stopPropagation();
-              const [moved] = files.splice(from, 1);
-              files.splice(i, 0, moved);
-              onChange();
-            }
-          });
-        }
-        wrap.append(row);
+    let view = storedView();
+    let sortMode = "manual";
+
+    /* Görünüm seçilmemişse: önizlenebilir dosya varsa ızgara, yoksa liste. */
+    function effectiveView() {
+      if (view === "list" || view === "grid") return view;
+      return files.some((f) => canPreview(f.path)) ? "grid" : "list";
+    }
+
+    function emit(reason) {
+      if (onChange) onChange(reason);
+      else render();
+    }
+
+    function move(from, to) {
+      if (from === to || from < 0 || to < 0 || from >= files.length || to >= files.length) return;
+      const [moved] = files.splice(from, 1);
+      files.splice(to, 0, moved);
+      sortMode = "manual";
+      emit("reorder");
+    }
+
+    function applySort() {
+      if (sortMode === "manual") { render(); return; }
+      const [key, dir] = sortMode.split("-");
+      const sign = dir === "desc" ? -1 : 1;
+      files.sort((a, b) => {
+        if (key === "name") return sign * nameCollator.compare(a.name || "", b.name || "");
+        if (key === "date") return sign * ((a.mtime || 0) - (b.mtime || 0));
+        return sign * ((a.size || 0) - (b.size || 0));
+      });
+      emit("reorder");
+    }
+
+    function setView(v) { view = v; storeView(v); render(); }
+
+    function thumbFor(file, width, sizeClass) {
+      const thumb = FileThumb(file, { width, className: sizeClass });
+      if (canPreview(file.path) && !previewBlocked(file)) {
+        thumb.classList.add("clickable");
+        thumb.setAttribute("role", "button");
+        thumb.setAttribute("tabindex", "0");
+        thumb.setAttribute("title", "Büyük önizleme");
+        thumb.setAttribute("aria-label", file.name + " önizlemesini büyüt");
+        thumb.addEventListener("click", (e) => { e.stopPropagation(); showFilePreview(file); });
+        thumb.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showFilePreview(file); }
+        });
+      }
+      return thumb;
+    }
+
+    function metaNode(f) {
+      return el("div", { class: "size" },
+        formatSize(f.size),
+        f.pageCount ? ` · ${f.pageCount} sayfa` : "",
+        f.dims ? ` · ${f.dims}` : "",
+        previewBlocked(f)
+          ? el("span", { class: "lock-note" }, " · ", el("span", { html: icon("lock") }), " parola gerekli")
+          : "");
+    }
+
+    function moveButtons(i, axis) {
+      if (!reorderable) return [];
+      const back = axis === "horizontal" ? "chevronLeft" : "arrowUp";
+      const fwd = axis === "horizontal" ? "chevronRight" : "arrowDown";
+      return [
+        el("button", {
+          class: "icon-btn", title: "Sırada öne al", "aria-label": "Sırada öne al", html: icon(back),
+          disabled: i === 0 ? "true" : null,
+          onClick: (e) => { e.stopPropagation(); move(i, i - 1); },
+        }),
+        el("button", {
+          class: "icon-btn", title: "Sırada geriye al", "aria-label": "Sırada geriye al", html: icon(fwd),
+          disabled: i === files.length - 1 ? "true" : null,
+          onClick: (e) => { e.stopPropagation(); move(i, i + 1); },
+        }),
+      ];
+    }
+
+    function removeButton(i) {
+      return el("button", {
+        class: "icon-btn", title: "Kaldır", "aria-label": "Kaldır", html: icon("trash"),
+        onClick: (e) => { e.stopPropagation(); files.splice(i, 1); emit("remove"); },
       });
     }
+
+    function attachDrag(node, i) {
+      node.addEventListener("dragstart", (e) => {
+        e.dataTransfer.setData("text/x-queue-index", String(i));
+        e.dataTransfer.effectAllowed = "move";
+        node.classList.add("dragging");
+      });
+      node.addEventListener("dragend", () => node.classList.remove("dragging"));
+      node.addEventListener("dragover", (e) => {
+        if (e.dataTransfer.types.includes("text/x-queue-index")) {
+          e.preventDefault();
+          node.classList.add("dragover");
+        }
+      });
+      node.addEventListener("dragleave", () => node.classList.remove("dragover"));
+      node.addEventListener("drop", (e) => {
+        node.classList.remove("dragover");
+        const from = parseInt(e.dataTransfer.getData("text/x-queue-index"), 10);
+        if (Number.isInteger(from) && from !== i) {
+          e.preventDefault(); e.stopPropagation();
+          move(from, i);
+        }
+      });
+    }
+
+    function rowNode(f, i) {
+      const node = el("div", { class: "file-row", draggable: reorderable ? "true" : "false" },
+        reorderable ? el("span", { class: "order-no" }, String(i + 1)) : null,
+        thumbFor(f, 96, "thumb-sm"),
+        el("div", { class: "meta" },
+          el("div", { class: "name", title: f.path }, f.name),
+          metaNode(f)),
+        el("div", { class: "actions" }, moveButtons(i, "vertical"), removeButton(i)));
+      if (reorderable) attachDrag(node, i);
+      return node;
+    }
+
+    function cardNode(f, i) {
+      const node = el("div", { class: "file-card", draggable: reorderable ? "true" : "false" },
+        el("div", { class: "card-thumb" },
+          thumbFor(f, 260, "thumb-lg"),
+          el("span", { class: "order-badge" }, String(i + 1)),
+          el("div", { class: "card-overlay" }, moveButtons(i, "horizontal"), removeButton(i))),
+        el("div", { class: "card-meta" },
+          el("div", { class: "name", title: f.path }, f.name),
+          metaNode(f)));
+      if (reorderable) attachDrag(node, i);
+      return node;
+    }
+
+    function headerNode(mode) {
+      const tools = el("div", { class: "queue-tools" });
+      if (reorderable && files.length > 1) {
+        const select = el("select", {
+          class: "queue-sort", "aria-label": "Dosyaları sırala", title: "Dosyaları sırala",
+        }, QUEUE_SORTS.map((s) =>
+          el("option", { value: s.value, selected: s.value === sortMode ? "true" : null }, s.label)));
+        select.addEventListener("change", () => { sortMode = select.value; applySort(); });
+        tools.append(select, el("button", {
+          class: "icon-btn", title: "Sırayı ters çevir", "aria-label": "Sırayı ters çevir",
+          html: icon("sort"),
+          onClick: () => { files.reverse(); sortMode = "manual"; emit("reorder"); },
+        }));
+      }
+      tools.append(el("div", { class: "seg seg-sm", role: "group", "aria-label": "Görünüm" },
+        el("button", {
+          class: mode === "grid" ? "active" : "", html: icon("gallery"),
+          title: "Önizlemeli görünüm", "aria-label": "Önizlemeli görünüm",
+          "aria-pressed": mode === "grid" ? "true" : "false",
+          onClick: () => setView("grid"),
+        }),
+        el("button", {
+          class: mode === "list" ? "active" : "", html: icon("list"),
+          title: "Liste görünümü", "aria-label": "Liste görünümü",
+          "aria-pressed": mode === "list" ? "true" : "false",
+          onClick: () => setView("list"),
+        })));
+
+      return el("div", { class: "file-queue-header" },
+        el("span", null, "Dosyalar"),
+        el("span", { class: "count" }, files.length + " dosya"),
+        reorderable && files.length > 1
+          ? el("span", { class: "hint-inline" }, "sürükleyerek sıralayın")
+          : null,
+        el("span", { class: "grow" }),
+        tools);
+    }
+
+    function render() {
+      wrap.innerHTML = "";
+      const mode = effectiveView();
+      wrap.classList.toggle("is-grid", mode === "grid");
+      wrap.append(headerNode(mode));
+      wrap.append(mode === "grid"
+        ? el("div", { class: "file-grid" }, files.map(cardNode))
+        : el("div", { class: "file-list" }, files.map(rowNode)));
+    }
+
     render();
     wrap.refresh = render;
     return wrap;
@@ -338,8 +576,23 @@
     const list = el("div", { class: "out-list" });
     outputs.forEach(async (path) => {
       const name = path.split(/[\\/]/).pop();
+      const outFile = { name, path };
+      // Çıktı da adıyla değil görüntüsüyle sunulur; tıklayınca büyük önizleme açılır.
+      const thumb = FileThumb(outFile, { width: 96, className: "thumb-xs" });
+      if (canPreview(path)) {
+        thumb.classList.add("clickable");
+        thumb.setAttribute("role", "button");
+        thumb.setAttribute("tabindex", "0");
+        thumb.setAttribute("title", "Büyük önizleme");
+        thumb.setAttribute("aria-label", name + " önizlemesini büyüt");
+        const open = () => showFilePreview(outFile);
+        thumb.addEventListener("click", open);
+        thumb.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
+        });
+      }
       const row = el("div", { class: "out-item" },
-        el("span", { class: "tool-icon red", style: "width:30px;height:30px", html: icon("file") }),
+        thumb,
         el("span", { class: "name" }, name),
         el("span", { class: "size" }, ""),
         el("button", { class: "btn btn-secondary btn-sm", onClick: () => NATIVE.openPath(path) }, "Aç"),
@@ -354,8 +607,15 @@
       list.append(row);
       try {
         const info = await API.fileInfo(path);
+        outFile.size = info.size;
         row.querySelector(".size").textContent = formatSize(info.size);
       } catch (_) { /* boyut gösterilemedi */ }
+      if (canPreview(path)) {
+        try {
+          const media = await API.mediaInfo(path, "");
+          outFile.pageCount = media.page_count || 1;
+        } catch (_) { /* sayfa sayısı zorunlu değil */ }
+      }
     });
 
     return el("div", { class: "result panel" },

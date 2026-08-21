@@ -60,7 +60,8 @@ TOOLS: list[Tool] = [
          "pages", "merge", "red", organize.merge, PDF, multiple=True, min_files=2,
          action_label="PDF'leri Birleştir", quick=True,
          options=[
-             _opt("output_name", "Çıktı dosya adı", "text", "Birlesik"),
+             _opt("output_name", "Çıktı dosya adı", "text", "Birlesik",
+                  placeholder="uzantı (.pdf) otomatik eklenir"),
              _opt("skip_errors", "Hatalı dosyaları atla", "checkbox", False),
          ]),
     Tool("split", "PDF Ayır", "Belgeyi sayfa aralıklarına veya tek sayfalara bölün.",
@@ -173,7 +174,8 @@ TOOLS: list[Tool] = [
              _opt("page_size", "Sayfa boyutu", "select", "fit", choices=[
                  {"value": "fit", "label": "Görsel boyutunda"},
                  {"value": "a4", "label": "A4"}]),
-             _opt("output_name", "Çıktı dosya adı", "text", ""),
+             _opt("output_name", "Çıktı dosya adı", "text", "",
+                  placeholder="boş = ilk görselin adı · uzantı otomatik eklenir"),
          ]),
     Tool("html-to-pdf", "HTML/MD → PDF", "HTML sayfalarını veya Markdown dosyalarını PDF raporuna dönüştürün.",
          "to-pdf", "html", "amber", convert_to.html_to_pdf, WEB,

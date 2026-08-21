@@ -17,6 +17,10 @@ işaretleyin, klasöre çıkarın ve `PDFMasterPro.exe`'yi çalıştırın.
 > `Baslat.bat` dosyasını bir kez çalıştırın — engeli kaldırıp uygulamayı açar.
 > Sonraki açılışlarda doğrudan exe kullanılabilir.
 
+> **Kısayol:** Uygulama ilk açılışta masaüstüne ve Başlat menüsüne kısayol eklemeyi
+> teklif eder. İstediğiniz zaman **Ayarlar → Kısayollar** bölümünden ekleyip
+> kaldırabilirsiniz. Klasörü taşırsanız kısayolu Ayarlar'dan bir kez yeniden ekleyin.
+
 **Seçenek 2 — Kaynak koddan (Python 3.11+ gerekir):**
 
 ```powershell

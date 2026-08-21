@@ -7,6 +7,7 @@ başarısız olsun her durumda try/finally ile silinir. Uygulama açılışında
 from __future__ import annotations
 
 import contextlib
+import re
 import shutil
 import tempfile
 import time
@@ -70,10 +71,48 @@ def job_workspace(prefix: str = "job"):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+# Windows dosya adı kuralları: yasak karakterler + ayrılmış aygıt adları.
+# Kullanıcının yazdığı çıktı adı buradan geçmezse dosya ya hiç oluşmaz
+# (OSError) ya da beklenmedik bir yere/isimle yazılır.
+_INVALID_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+MAX_STEM_LENGTH = 120  # MAX_PATH (260) sınırına karşı güvenli pay
+
+
+def safe_stem(name: str, suffix: str = "", fallback: str = "cikti") -> str:
+    """Kullanıcıdan gelen çıktı adını Windows'ta güvenle yazılabilir hale getirir.
+
+    - Yasak/kontrol karakterleri (klasör ayraçları dahil) boşluğa çevrilir:
+      ad korunur, ayraç kalmadığı için çıktı seçilen klasörün dışına yazılamaz.
+    - Sondaki nokta/boşluklar atılır — Windows bunları sessizce siler ve
+      program dosyayı sonradan bulamaz.
+    - Ayrılmış aygıt adları (CON, NUL, COM1…) kullanılabilir hale getirilir.
+    - Hedef uzantı zaten yazılmışsa tekrarlanmaz: "Albüm.pdf" -> "Albüm.pdf".
+    - Aşırı uzun adlar kısaltılır.
+    """
+    stem = _INVALID_NAME_CHARS.sub(" ", name or "")
+    stem = re.sub(r"\s+", " ", stem).strip().rstrip(". ")
+    if suffix and stem.lower().endswith(suffix.lower()):
+        stem = stem[: -len(suffix)].rstrip(". ")
+    if stem.split(".")[0].upper() in _RESERVED_NAMES:
+        stem = f"_{stem}"
+    if len(stem) > MAX_STEM_LENGTH:
+        stem = stem[:MAX_STEM_LENGTH].rstrip(". ")
+    return stem or fallback
+
+
 def unique_output_path(directory: Path, stem: str, suffix: str) -> Path:
-    """Var olan dosyanın üzerine yazmayan benzersiz çıktı yolu üretir."""
+    """Güvenli adlı, var olan dosyanın üzerine yazmayan çıktı yolu üretir."""
+    directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
+    stem = safe_stem(stem, suffix)
     candidate = directory / f"{stem}{suffix}"
+    if candidate.parent.resolve() != directory.resolve():  # olmamalı; son güvence
+        candidate = directory / f"cikti{suffix}"
     counter = 1
     while candidate.exists():
         candidate = directory / f"{stem} ({counter}){suffix}"

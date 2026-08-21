@@ -121,11 +121,20 @@ class NativeApi:
         return result[0] if result else ""
 
     def save_file(self, default_name: str = "cikti.pdf"):
-        """Farklı Kaydet diyaloğu; seçilen tam yolu döndürür."""
+        """Farklı Kaydet diyaloğu; seçilen tam yolu döndürür.
+
+        Uzantıya göre süzgeç verilir. Süzgeç verilmezse pywebview diyaloğu
+        "Tüm dosyalar (*.*)" ile açar; kullanıcı ad alanını yeniden yazdığında
+        Windows uzantı eklemez ve dosya açılamaz hale gelir.
+        """
         import webview
 
+        ext = os.path.splitext(default_name)[1].lstrip(".").lower()
+        file_types = ()
+        if ext.isalnum():
+            file_types = (f"{ext.upper()} dosyası (*.{ext})",)
         result = self._window.create_file_dialog(
-            webview.SAVE_DIALOG, save_filename=default_name
+            webview.SAVE_DIALOG, save_filename=default_name, file_types=file_types
         )
         if not result:
             return ""

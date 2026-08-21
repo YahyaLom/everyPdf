@@ -39,10 +39,18 @@
     fileInfo: (path) => request("GET", `/api/fileinfo?path=${encodeURIComponent(path)}`),
     saveCopy: (src, dest) => request("POST", "/api/savecopy", { src, dest }),
     addRecent: (entry) => request("POST", "/api/recent", entry),
+    shortcuts: () => request("GET", "/api/shortcuts"),
+    /* Yalnızca gönderilen konumlar değişir: {desktop: true} sadece masaüstünü etkiler */
+    saveShortcuts: (desired) => request("POST", "/api/shortcuts", desired),
+    /* PDF sayfası veya görsel — tek uç, dosya türüne göre sunucu yönlendirir */
     thumbUrl: (path, page, width, password) =>
-      `/api/pdf/thumb?path=${encodeURIComponent(path)}&page=${page}&width=${width || 160}` +
+      `/api/thumb?path=${encodeURIComponent(path)}&page=${page || 0}&width=${width || 160}` +
       (password ? `&password=${encodeURIComponent(password)}` : ""),
   };
+
+  /* Aynı uç PDF'lerde sayfa sayısını, görsellerde kare sayısı + piksel boyutunu
+     döndürür; okunabilirlik için ikinci bir ad verilir. */
+  window.API.mediaInfo = window.API.pdfInfo;
 
   /* ---- Native köprü: pywebview varsa gerçek diyaloglar, yoksa tarayıcı fallback ---- */
   function bridge() {

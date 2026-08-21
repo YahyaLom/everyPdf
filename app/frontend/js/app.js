@@ -1,6 +1,6 @@
 /* Uygulama kabuğu: shell, router, tema, global arama, kısayollar, drag&drop. */
 (function () {
-  window.AppState = { tools: [], categories: [], settings: {} };
+  window.AppState = { tools: [], categories: [], settings: {}, previewExts: [] };
 
   /* ---------- Tema (§40) ---------- */
   window.applyTheme = function (mode) {
@@ -206,6 +206,62 @@
     });
   }
 
+  /* ---------- Kısayollar ----------
+     Uygulama zip'ten açılıp çalıştırıldığı için kısayolu kendisi oluşturur.
+     İlk açılışta bir kez sorulur; sonrasında Ayarlar > Kısayollar'dan yönetilir. */
+  window.applyShortcuts = async function (desired) {
+    try {
+      const res = await API.saveShortcuts(desired);
+      const errs = res.errors ? Object.values(res.errors) : [];
+      if (errs.length) toast(errs[0], "error");
+      else if (Object.values(desired).some(Boolean)) toast("Kısayol oluşturuldu.", "success");
+      else toast("Kısayol kaldırıldı.", "success");
+      return res;
+    } catch (err) {
+      toast(err.detail ? err.detail.message : "Kısayol oluşturulamadı.", "error");
+      return null;
+    }
+  };
+
+  async function offerShortcutOnce() {
+    if (AppState.settings.shortcut_prompted) return;
+    let status;
+    try {
+      status = await API.shortcuts();
+    } catch (_) {
+      return;  // durum okunamadıysa sormadan geç, bir dahaki açılışta yeniden denenir
+    }
+    const markPrompted = async () => {
+      try {
+        AppState.settings = await API.saveSettings({ shortcut_prompted: true });
+      } catch (_) { /* yazılamazsa bir dahaki açılışta tekrar sorulur */ }
+    };
+    if (!status.supported) { markPrompted(); return; }
+    if (status.desktop || status.start_menu) { markPrompted(); return; }
+
+    const desktop = el("input", { type: "checkbox" });
+    const startMenu = el("input", { type: "checkbox" });
+    desktop.checked = true;
+    startMenu.checked = true;
+    showModal({
+      title: "Kısayol oluşturulsun mu?",
+      body: el("div", { class: "options-panel" },
+        el("p", { style: "color:var(--text-secondary);line-height:1.6" },
+          "PDF Master Pro'yu her seferinde klasörden aramak yerine tek tıkla açabilirsiniz."),
+        el("div", { style: "display:flex;flex-direction:column;gap:10px" },
+          el("label", { class: "check-row" }, desktop, el("span", null, "Masaüstüne ekle")),
+          el("label", { class: "check-row" }, startMenu, el("span", null, "Başlat menüsüne ekle")))),
+      actions: [
+        { label: "Şimdi Değil", variant: "btn-ghost" },
+        { label: "Kısayol Oluştur", variant: "btn-primary", onClick: () => {
+            if (!desktop.checked && !startMenu.checked) return;
+            applyShortcuts({ desktop: desktop.checked, start_menu: startMenu.checked });
+          } },
+      ],
+      onClose: markPrompted,
+    });
+  }
+
   /* ---------- Tema düğmesi ---------- */
   function setupThemeToggle() {
     const btn = document.getElementById("theme-toggle");
@@ -229,6 +285,7 @@
       const [toolsRes, settingsRes] = await Promise.all([API.tools(), API.settings()]);
       AppState.tools = toolsRes.tools;
       AppState.categories = toolsRes.categories;
+      AppState.previewExts = toolsRes.preview_exts || [];
       AppState.settings = settingsRes;
     } catch (err) {
       document.body.innerHTML =
@@ -241,6 +298,7 @@
     setupShortcuts();
     setupGlobalDrag();
     renderPage();
+    offerShortcutOnce();
   }
 
   document.addEventListener("DOMContentLoaded", boot);
