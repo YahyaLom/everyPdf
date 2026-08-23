@@ -42,13 +42,40 @@
   /* ---------- Toast (§38) ---------- */
   const toastWrap = el("div", { class: "toast-wrap", role: "status", "aria-live": "polite" });
   document.addEventListener("DOMContentLoaded", () => document.body.append(toastWrap));
-  window.toast = function (message, type) {
-    const iconName = type === "success" ? "check" : type === "error" ? "alert" : "info";
-    const node = el("div", { class: `toast ${type || "info"}` },
-      el("span", { html: icon(iconName) }), el("span", null, message));
+  const toastIcon = (type) =>
+    type === "success" ? "check" : type === "error" ? "alert" : "info";
+
+  /* Uzun süren işler (sürükle-bırak aktarımı gibi) için: sticky verildiğinde
+     toast kendiliğinden kapanmaz, dönen tutamaçla güncellenip kapatılır. */
+  window.toast = function (message, type, opts) {
+    const iconSpan = el("span", { html: icon(toastIcon(type)) });
+    const textSpan = el("span", null, message);
+    const node = el("div", { class: `toast ${type || "info"}` }, iconSpan, textSpan);
     toastWrap.append(node);
-    setTimeout(() => { node.style.opacity = "0"; node.style.transition = "opacity 300ms"; }, 3600);
-    setTimeout(() => node.remove(), 4000);
+    let timers = [];
+    const autoClose = () => {
+      timers.push(setTimeout(() => {
+        node.style.opacity = "0";
+        node.style.transition = "opacity 300ms";
+      }, 3600));
+      timers.push(setTimeout(() => node.remove(), 4000));
+    };
+    if (!opts || !opts.sticky) autoClose();
+    return {
+      update(msg, nextType) {
+        textSpan.textContent = msg;
+        if (nextType) {
+          node.className = `toast ${nextType}`;
+          iconSpan.innerHTML = icon(toastIcon(nextType));
+        }
+      },
+      close(fade) {
+        timers.forEach(clearTimeout);
+        timers = [];
+        if (fade) autoClose();
+        else node.remove();
+      },
+    };
   };
 
   /* ---------- Modal (§36) ---------- */
@@ -96,45 +123,127 @@
     });
   };
 
-  /* ---------- Upload Zone (§25) ---------- */
-  window.UploadZone = function ({ accept, multiple, onFiles, compact }) {
-    const acceptLabel = (accept || [".pdf"]).map((e) => e.replace(".", "").toUpperCase()).join(", ");
+  /* ---------- Upload Zone (§25) ----------
+     Dosya eklendikten sonra da görünür kalır (compact): "Dosya Seç" düğmesi ve
+     bırakma alanı kaybolmaz, yalnızca küçülür — kullanıcı ikinci dosyayı nasıl
+     ekleyeceğini aramak zorunda kalmasın. */
+  window.UploadZone = function ({ accept, multiple, onFiles, compact, acceptHint }) {
+    const acceptLabel = acceptHint ||
+      (accept || [".pdf"]).map((e) => e.replace(".", "").toUpperCase()).join(", ");
+    const titleText = compact
+      ? (multiple === false ? "Dosyayı değiştir: sürükleyin veya seçin"
+                            : "Dosya ekle: sürükleyin veya seçin")
+      : "Dosyaları buraya sürükleyin";
+    const statusNode = el("div", { class: "up-status", style: "display:none" });
+    const pickBtn = el("button",
+      { class: "btn btn-secondary" + (compact ? " btn-sm" : ""), type: "button" }, "Dosya Seç");
     const zone = el("div", {
       class: "upload-zone" + (compact ? " compact" : ""),
       role: "button", tabindex: "0",
       "aria-label": "Dosya ekle: tıklayın veya sürükleyip bırakın",
     },
       el("div", { class: "up-icon", html: icon("upload") }),
-      el("div", null,
-        el("div", { class: "title" }, "Dosyaları buraya sürükleyin"),
+      el("div", { class: "up-text" },
+        el("div", { class: "title" }, titleText),
         compact ? null : el("div", { class: "or" }, "veya"),
-      ),
-      compact ? null : el("button", { class: "btn btn-secondary", type: "button" }, "Dosya Seç"),
+        statusNode),
+      pickBtn,
       el("div", { class: "hint" }, acceptLabel));
 
+    let busy = false;
+    function setBusy(on, message) {
+      busy = on;
+      zone.classList.toggle("busy", on);
+      zone.setAttribute("aria-busy", on ? "true" : "false");
+      pickBtn.disabled = on ? "true" : null;
+      statusNode.style.display = on ? "" : "none";
+      statusNode.textContent = message || "";
+    }
+
     async function pick() {
+      if (busy) return;
       const paths = await NATIVE.openFiles(accept, multiple);
       if (paths.length) onFiles(paths);
     }
     zone.addEventListener("click", pick);
-    zone.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
-    zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("dragover"); });
-    zone.addEventListener("dragleave", () => zone.classList.remove("dragover"));
-    zone.addEventListener("drop", (e) => {
+    zone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); }
+    });
+    zone.addEventListener("dragover", (e) => {
+      if (busy) return;
+      e.preventDefault();
+      zone.classList.add("dragover");
+    });
+    /* Alt öğelerin üzerine geçmek de dragleave üretir; imleç gerçekten alandan
+       çıkmadıysa vurgu sönmemeli. */
+    zone.addEventListener("dragleave", (e) => {
+      if (!zone.contains(e.relatedTarget)) zone.classList.remove("dragover");
+    });
+    zone.addEventListener("drop", async (e) => {
       e.preventDefault(); e.stopPropagation();
       zone.classList.remove("dragover");
-      const paths = extractDropPaths(e);
-      if (paths.length) onFiles(paths);
-      else toast("Dosya yolu alınamadı. Masaüstü penceresinde sürükleyip bırakın.", "error");
+      if (busy) return;
+      setBusy(true, "Dosyalar hazırlanıyor…");
+      try {
+        const paths = await resolveDropFiles(e, (msg) => setBusy(true, msg));
+        if (paths.length) onFiles(paths);
+      } finally {
+        setBusy(false);
+      }
     });
     return zone;
   };
 
-  /* pywebview, bırakılan File nesnelerine gerçek yolu 'pywebviewFullPath' olarak ekler */
-  window.extractDropPaths = function (e) {
+  /* ---------- Bırakılan dosyaların gerçek disk yolu ----------
+     pywebview 6 / WebView2 bırakılan File nesnesine disk yolunu koymaz (eski
+     sürümlerde 'pywebviewFullPath' vardı). Yol gelmediğinde dosyanın içeriği
+     yerel sunucuya aktarılır; sunucu geçici klasöre yazıp gerçek yolu döndürür.
+     Böylece sürükle-bırak Word, Excel, görsel, PDF — her türde çalışır ve
+     tarayıcı geliştirme modunda da bozulmaz.
+
+     onStatus(mesaj): uzun aktarımlarda arayüze ilerleme bildirir. */
+  window.resolveDropFiles = async function (e, onStatus) {
+    const dt = e.dataTransfer;
+    if (!dt) return [];
+    /* dataTransfer olay bittiğinde geçersizleşir: her şey önce senkron okunur. */
+    const files = dt.files ? [...dt.files] : [];
+    const folderNames = new Set();
+    for (const item of dt.items ? [...dt.items] : []) {
+      if (item.kind !== "file" || !item.webkitGetAsEntry) continue;
+      const entry = item.webkitGetAsEntry();
+      if (entry && entry.isDirectory) folderNames.add(entry.name);
+    }
+
     const paths = [];
-    const files = e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files : [];
-    for (const f of files) if (f.pywebviewFullPath) paths.push(f.pywebviewFullPath);
+    const pending = [];
+    for (const f of files) {
+      if (folderNames.has(f.name)) continue;
+      if (f.pywebviewFullPath) paths.push(f.pywebviewFullPath);   // eski pywebview: kopyalama yok
+      else pending.push(f);
+    }
+    if (folderNames.size) {
+      toast(`Klasör eklenemez (${[...folderNames][0]}). İçindeki dosyaları bırakın.`, "error");
+    }
+    if (!files.length) {
+      if (!folderNames.size) toast("Bırakılan öğe bir dosya değil.", "error");
+      return paths;
+    }
+
+    for (let i = 0; i < pending.length; i++) {
+      const f = pending[i];
+      const label = pending.length > 1 ? `(${i + 1}/${pending.length}) ${f.name}` : f.name;
+      onStatus && onStatus(`${label} hazırlanıyor…`);
+      try {
+        const res = await API.uploadDropped(f, (ratio) => {
+          if (onStatus && f.size > 8 * 1024 * 1024) {
+            onStatus(`${label} hazırlanıyor… %${Math.round(ratio * 100)}`);
+          }
+        });
+        paths.push(res.path);
+      } catch (err) {
+        toast(err.detail ? err.detail.message : `${f.name} eklenemedi.`, "error");
+      }
+    }
     return paths;
   };
 

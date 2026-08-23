@@ -9,6 +9,7 @@ Frontend (pywebview penceresi) bu API ile konuşur:
   GET  /api/pdf/info         sayfa sayısı   GET /api/thumb      thumbnail PNG
                                            (PDF ilk sayfa kapağı + görsel önizleme)
   POST /api/pdf/metadata     meta veri oku
+  POST /api/upload           surukle-birak ile gelen dosyayi gecici klasore yazar
   POST /api/recent           son kullanılanlara ekle
   GET  /api/shortcuts        masaüstü/başlat menüsü kısayol durumu
   POST /api/shortcuts        kısayol oluştur/kaldır
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -25,6 +26,7 @@ from pydantic import BaseModel
 from . import deps, settings, shortcuts
 from .errors import PdfToolError
 from .jobs import manager
+from . import tempfiles
 from .tempfiles import unique_output_path
 from .tools import preview, smart
 from .tools.registry import CATEGORIES, TOOLS, get_tool
@@ -178,6 +180,60 @@ def pdf_metadata(body: MetadataRequest):
         return smart.read_metadata(_NoopCtx(), {"files": [{"path": body.path, "password": body.password}]})
     except PdfToolError as exc:
         raise _http_error(exc) from exc
+
+
+# Sürükle-bırak ile gelen dosya için üst sınır: bunun üstü zaten RAM/disk
+# darboğazına girer, kullanıcı "Dosya Seç" ile aynı dosyayı kopyalamadan verebilir.
+MAX_UPLOAD_BYTES = 2 * 1024 ** 3
+
+
+@app.post("/api/upload")
+async def upload_dropped(request: Request, name: str = Query(default="")):
+    """Sürükleyip bırakılan dosyayı geçici klasöre yazar, gerçek yolunu döndürür.
+
+    WebView2 (pywebview 6) bırakılan dosyanın disk yolunu JS tarafına vermez;
+    arayüz de bu yüzden dosyanın içeriğini buraya aktarır. Veri yereldedir:
+    istek 127.0.0.1'e gider, dosya kullanıcının kendi geçici klasörüne yazılır
+    ve tempfiles.sweep_dropped() ile süpürülür — dışarıya hiçbir şey çıkmaz.
+    """
+    import shutil
+
+    if not name.strip():
+        raise HTTPException(400, detail={"code": "invalid_name",
+                                         "message": "Dosya adı alınamadı."})
+    tempfiles.sweep_dropped()
+    dest = tempfiles.dropped_file_path(name)
+    written = 0
+    try:
+        with dest.open("wb") as fh:
+            async for chunk in request.stream():
+                written += len(chunk)
+                if written > MAX_UPLOAD_BYTES:
+                    raise ValueError("too_large")
+                fh.write(chunk)
+    except ValueError:
+        shutil.rmtree(dest.parent, ignore_errors=True)
+        raise HTTPException(400, detail={
+            "code": "file_too_large",
+            "message": "Dosya sürükleyerek almak için çok büyük "
+                       f"({MAX_UPLOAD_BYTES // 1024 ** 3} GB üstü). "
+                       "\"Dosya Seç\" ile ekleyin.",
+        }) from None
+    except OSError as exc:
+        shutil.rmtree(dest.parent, ignore_errors=True)
+        raise HTTPException(400, detail={
+            "code": "upload_failed",
+            "message": "Dosya geçici klasöre yazılamadı. Disk alanınızı kontrol edin.",
+            "detail": str(exc),
+        }) from exc
+    if written == 0:
+        # Klasör bırakıldığında ya da dosya okunamadığında gövde boş gelir
+        shutil.rmtree(dest.parent, ignore_errors=True)
+        raise HTTPException(400, detail={
+            "code": "empty_file",
+            "message": f"{name}: içerik okunamadı. Klasör yerine dosya bırakın.",
+        })
+    return {"path": str(dest), "name": dest.name, "size": written}
 
 
 @app.post("/api/recent")

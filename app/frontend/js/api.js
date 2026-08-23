@@ -48,6 +48,40 @@
       (password ? `&password=${encodeURIComponent(password)}` : ""),
   };
 
+  /* Sürükle-bırak: WebView2 dosyanın disk yolunu vermez, içeriğini verir.
+     İçerik yerel sunucuya aktarılır, sunucu geçici klasöre yazıp gerçek yolu
+     döndürür — böylece sürükle-bırak her dosya türünde "Dosya Seç" ile aynı
+     şekilde çalışır. İlerleme gösterilebilsin diye fetch yerine XHR. */
+  window.API.uploadDropped = function (file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/upload?name=" + encodeURIComponent(file.name));
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      if (onProgress) {
+        xhr.upload.addEventListener("progress", (e) => {
+          if (e.lengthComputable) onProgress(e.loaded / e.total);
+        });
+      }
+      const fail = (fallback) => {
+        let detail = null;
+        try { detail = (JSON.parse(xhr.responseText) || {}).detail; } catch (_) { /* json değil */ }
+        const err = new Error((detail && detail.message) || fallback);
+        err.detail = detail || { code: "upload_failed", message: fallback };
+        reject(err);
+      };
+      xhr.addEventListener("load", () => {
+        if (xhr.status < 200 || xhr.status >= 300) return fail("Dosya aktarılamadı.");
+        let data = null;
+        try { data = JSON.parse(xhr.responseText); } catch (_) { /* json değil */ }
+        if (data && data.path) resolve(data);
+        else fail("Dosya aktarılamadı.");
+      });
+      xhr.addEventListener("error", () => fail("Dosya aktarılamadı."));
+      xhr.addEventListener("abort", () => fail("Aktarım iptal edildi."));
+      xhr.send(file);
+    });
+  };
+
   /* Aynı uç PDF'lerde sayfa sayısını, görsellerde kare sayısı + piksel boyutunu
      döndürür; okunabilirlik için ikinci bir ad verilir. */
   window.API.mediaInfo = window.API.pdfInfo;

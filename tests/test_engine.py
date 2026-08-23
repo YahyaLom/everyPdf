@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import sys
 import zipfile
 from pathlib import Path
 
 import fitz
 import pytest
+from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -803,3 +805,134 @@ def test_savecopy_fixes_wrong_extension(tmp_path):
     result = server.save_copy(server.SaveCopyRequest(
         src=str(src), dest=str(tmp_path / "rapor.txt")))
     assert Path(result["path"]).name == "rapor.txt.pdf"
+
+
+# ---------------------------------------------------------------------------
+# Sürükle-bırak: WebView2 bırakılan dosyanın disk yolunu JS'e vermez, arayüz de
+# içeriği /api/upload'a aktarır. Bu uç bozulursa sürükle-bırak tümüyle çöker.
+# ---------------------------------------------------------------------------
+class _FakeUpload:
+    """server.upload_dropped için gövdeyi parça parça veren minik Request."""
+
+    def __init__(self, data: bytes, chunk: int = 4096):
+        self._chunks = [data[i:i + chunk] for i in range(0, len(data), chunk)] or []
+
+    async def stream(self):
+        for c in self._chunks:
+            yield c
+
+
+def _upload(data: bytes, name: str):
+    import asyncio
+
+    return asyncio.run(server.upload_dropped(_FakeUpload(data), name=name))
+
+
+def test_dropped_file_is_written_with_original_name(tmp_path):
+    """Çıktı adları girdi adından türetiliyor: bırakılan dosyanın adı korunmalı."""
+    data = b"PK\x03\x04" + b"docx icerigi" * 500
+    result = _upload(data, "Rapor Taslagi.docx")
+    written = Path(result["path"])
+    try:
+        assert written.name == "Rapor Taslagi.docx"
+        assert result["size"] == len(data)
+        assert written.read_bytes() == data
+    finally:
+        shutil.rmtree(written.parent, ignore_errors=True)
+
+
+def test_dropped_file_path_cannot_escape_temp_dir():
+    from app.backend.tempfiles import APP_TEMP_ROOT, dropped_file_path
+
+    for evil in ["../../../hack.docx", r"..\..\hack.docx", "C:/Windows/System32/evil.dll"]:
+        p = dropped_file_path(evil)
+        try:
+            assert p.parent.parent.resolve() == APP_TEMP_ROOT.resolve()
+            assert ".." not in p.parts
+        finally:
+            shutil.rmtree(p.parent, ignore_errors=True)
+
+
+def test_dropped_file_reserved_name_is_usable():
+    """CON.docx gibi adlar Windows'ta açılamaz; ad kullanılabilir hale gelmeli."""
+    from app.backend.tempfiles import dropped_file_path
+
+    p = dropped_file_path("CON.docx")
+    try:
+        assert p.name == "_CON.docx"
+        p.write_bytes(b"x")
+        assert p.is_file()
+    finally:
+        shutil.rmtree(p.parent, ignore_errors=True)
+
+
+def test_same_named_drops_do_not_overwrite_each_other():
+    a = _upload(b"birinci", "ayni.pdf")
+    b = _upload(b"ikinci", "ayni.pdf")
+    try:
+        assert a["path"] != b["path"]
+        assert Path(a["path"]).read_bytes() == b"birinci"
+        assert Path(b["path"]).read_bytes() == b"ikinci"
+    finally:
+        for r in (a, b):
+            shutil.rmtree(Path(r["path"]).parent, ignore_errors=True)
+
+
+def test_empty_drop_is_rejected_and_leaves_no_file():
+    """Klasör bırakıldığında gövde boş gelir: 0 baytlık dosya bırakılmamalı."""
+    from app.backend.tempfiles import APP_TEMP_ROOT
+
+    before = set(APP_TEMP_ROOT.glob("drop-*"))
+    with pytest.raises(HTTPException) as exc:
+        _upload(b"", "Belgelerim")
+    assert exc.value.detail["code"] == "empty_file"
+    assert set(APP_TEMP_ROOT.glob("drop-*")) == before
+
+
+def test_nameless_drop_is_rejected():
+    with pytest.raises(HTTPException) as exc:
+        _upload(b"veri", "   ")
+    assert exc.value.detail["code"] == "invalid_name"
+
+
+def test_oversized_drop_is_rejected_and_cleaned(monkeypatch):
+    from app.backend.tempfiles import APP_TEMP_ROOT
+
+    monkeypatch.setattr(server, "MAX_UPLOAD_BYTES", 1024)
+    before = set(APP_TEMP_ROOT.glob("drop-*"))
+    with pytest.raises(HTTPException) as exc:
+        _upload(b"a" * 5000, "buyuk.pdf")
+    assert exc.value.detail["code"] == "file_too_large"
+    assert set(APP_TEMP_ROOT.glob("drop-*")) == before   # yarım dosya kalmadı
+
+
+def test_dropped_file_is_accepted_by_job_endpoint(tmp_path):
+    """Uçtan uca güvence: bırakılan dosyanın yolu iş oluşturmada geçerli olmalı."""
+    src = make_pdf(tmp_path / "kaynak.pdf", pages=2)
+    result = _upload(src.read_bytes(), "Bırakılan Belge.pdf")
+    dropped = Path(result["path"])
+    try:
+        info = server.pdf_info(str(dropped), "")
+        assert info["page_count"] == 2
+        job = server.create_job(server.JobRequest(
+            tool_id="split", files=[{"path": str(dropped), "password": ""}],
+            params={"mode": "each", "output_dir": str(tmp_path / "cikti")}))
+        assert job["tool_id"] == "split"
+    finally:
+        shutil.rmtree(dropped.parent, ignore_errors=True)
+
+
+def test_sweep_dropped_removes_only_stale_copies():
+    from app.backend import tempfiles as tf
+
+    fresh = _upload(b"yeni", "yeni.pdf")
+    stale = _upload(b"eski", "eski.pdf")
+    stale_dir = Path(stale["path"]).parent
+    os.utime(stale_dir, (0, 0))          # 1970 → kesinlikle bayat
+    try:
+        tf.sweep_dropped()
+        assert not stale_dir.exists()
+        assert Path(fresh["path"]).is_file()
+    finally:
+        shutil.rmtree(Path(fresh["path"]).parent, ignore_errors=True)
+        shutil.rmtree(stale_dir, ignore_errors=True)

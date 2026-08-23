@@ -41,7 +41,10 @@
         el("div", { class: "panel" },
           el("h2", null, "Dosya Ekle"),
           UploadZone({
-            accept: [".pdf"], multiple: true,
+            // Ana sayfa dosyayı bir araca taşır: bu yüzden yalnızca PDF değil,
+            // araçların kabul ettiği her tür burada bırakılabilmeli.
+            accept: window.allAcceptedExts(), multiple: true,
+            acceptHint: "PDF, Word, Excel, PowerPoint, görsel, HTML/MD, UDF",
             onFiles: (paths) => { window.stashFiles(paths); location.hash = "#/tools"; },
           }))));
   };
@@ -111,6 +114,14 @@
     root.append(container);
 
     async function addFiles(paths) {
+      if (!paths || !paths.length) return;
+      if (phase === "processing") {
+        toast("İşlem sürerken dosya eklenemez. Önce bitmesini bekleyin.", "error");
+        return;
+      }
+      // Sonuç/hata ekranındayken eklenen dosya eskiden görünmüyordu: kuyruk
+      // yalnızca "setup" aşamasında çiziliyor. Yeni dosya gelince kuruluma dön.
+      if (phase !== "setup") { phase = "setup"; lastError = null; }
       for (const path of paths) {
         const okExt = tool.accept.some((e) => path.toLowerCase().endsWith(e));
         if (!okExt) { toast(`${path.split(/[\\/]/).pop()}: bu araç için desteklenmeyen biçim.`, "error"); continue; }
@@ -338,8 +349,13 @@
     root.append(container);
 
     async function addFile(paths) {
-      const path = paths[0];
+      if (phase === "processing") {
+        toast("İşlem sürerken dosya eklenemez. Önce bitmesini bekleyin.", "error");
+        return;
+      }
+      const path = (paths || [])[0];
       if (!path || !path.toLowerCase().endsWith(".pdf")) { toast("PDF dosyası seçin.", "error"); return; }
+      if (file && file.path !== path) toast("Yeni belge açıldı, sayfa düzeni sıfırlandı.", "info");
       const entry = { name: path.split(/[\\/]/).pop(), path, password: "" };
       try {
         let info = await API.pdfInfo(path, "");
@@ -357,6 +373,7 @@
       }
       file = entry;
       plan = Array.from({ length: entry.pageCount }, (_, i) => ({ page: i, rotation: 0 }));
+      phase = "setup";
       render();
     }
 
@@ -455,7 +472,6 @@
       }
       if (!file) {
         container.append(UploadZone({ accept: [".pdf"], multiple: false, onFiles: addFile }));
-        window.currentDropTarget = addFile;
         return;
       }
       container.append(
@@ -483,6 +499,10 @@
     }
 
     render();
+    // Bırakma hedefi tüm ekran için geçerlidir (belge açıkken de yeni PDF alınır)
+    window.currentDropTarget = addFile;
+    const stashedPdf = window.takeStash([".pdf"]);
+    if (stashedPdf.length) addFile(stashedPdf);
   }
 
   /* ================= AYARLAR (§39) ================= */
@@ -645,7 +665,7 @@
           el("img", { src: "/assets/logo.svg", alt: "", style: "width:44px;height:44px" }),
           el("div", null,
             el("div", { style: "font-weight:700;font-size:17px" }, "PDF Master Pro"),
-            el("div", { style: "color:var(--text-secondary);font-size:13px" }, "Sürüm 1.1.1 — %100 yerel PDF araç seti"))),
+            el("div", { style: "color:var(--text-secondary);font-size:13px" }, "Sürüm 1.1.2 — %100 yerel PDF araç seti"))),
         el("p", { style: "line-height:1.6;color:var(--text-secondary)" },
           "Tüm işlemler bilgisayarınızda gerçekleşir; hiçbir dosya veya telemetri verisi dışarı gönderilmez. " +
           "Dosya boyutu sınırı ve işlem kotası yoktur."),

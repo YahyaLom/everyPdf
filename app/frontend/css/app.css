@@ -280,7 +280,22 @@ h1, h2, h3, h4 { color: var(--text-primary); }
 .upload-zone .title { font-weight: 600; font-size: 14.5px; }
 .upload-zone .or { color: var(--text-muted); font-size: 12px; }
 .upload-zone .hint { color: var(--text-muted); font-size: 12px; }
-.upload-zone.compact { padding: var(--space-5); flex-direction: row; justify-content: center; }
+.upload-zone .up-text { display: flex; flex-direction: column; gap: 2px; }
+.upload-zone .up-status { color: var(--brand); font-size: 12px; font-weight: 500; }
+/* Aktarım sürerken: alan tıklanamaz ve durum metni görünür */
+.upload-zone.busy { cursor: progress; border-color: var(--brand); background: var(--brand-soft); }
+.upload-zone.busy .up-icon { animation: up-pulse 1.2s ease-in-out infinite; }
+@keyframes up-pulse { 50% { opacity: 0.45; } }
+/* Dosya eklendikten sonraki küçük hali — "Dosya Seç" düğmesi burada da durur ki
+   alan kaybolmuş izlenimi vermesin (tasarım §25). */
+.upload-zone.compact {
+  padding: var(--space-4) var(--space-5);
+  flex-direction: row; align-items: center; justify-content: flex-start;
+  text-align: left; gap: var(--space-3); flex-wrap: wrap;
+}
+.upload-zone.compact .up-icon { width: 34px; height: 34px; }
+.upload-zone.compact .up-icon svg { width: 17px; height: 17px; }
+.upload-zone.compact .up-text { flex: 1; min-width: 160px; }
 
 /* ============ FILE QUEUE (§26, §54) ============
    İki görünüm: "ızgara" (önizlemeli — dosyayı görüntüsünden tanı) ve "liste".

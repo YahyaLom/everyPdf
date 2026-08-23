@@ -12,14 +12,26 @@
     if ((AppState.settings.theme || "system") === "system") applyTheme("system");
   });
 
-  /* ---------- Dosya stash: ana sayfadan bırakılan dosyalar araca taşınır ---------- */
+  /* ---------- Dosya stash: ana sayfadan bırakılan dosyalar araca taşınır ----------
+     Araç, kabul etmediği dosyayı almaz. Eskiden kalanlar da atılırdı: kullanıcı
+     yanlış araca girip çıkınca dosyalar sessizce kaybolurdu. Artık eşleşmeyenler
+     beklemede kalır; beş dakika sonra düşer ki çok sonra açılan bir araca
+     beklenmedik dosya eklenmesin. */
   let stash = [];
-  window.stashFiles = (paths) => { stash = paths; };
+  let stashedAt = 0;
+  const STASH_TTL_MS = 5 * 60 * 1000;
+  window.stashFiles = (paths) => { stash = [...paths]; stashedAt = Date.now(); };
   window.takeStash = (accept) => {
+    if (!stash.length) return [];
+    if (Date.now() - stashedAt > STASH_TTL_MS) { stash = []; return []; }
     const take = stash.filter((p) => (accept || []).some((e) => p.toLowerCase().endsWith(e)));
-    stash = [];
+    stash = stash.filter((p) => !take.includes(p));
     return take;
   };
+  /* Araçların kabul ettiği tüm uzantılar — ana sayfadaki bırakma alanı için */
+  window.allAcceptedExts = () => [
+    ...new Set((AppState.tools || []).flatMap((t) => t.accept || [])),
+  ];
   window.currentDropTarget = null;
 
   /* ---------- Router ---------- */
@@ -43,6 +55,7 @@
 
   function renderPage() {
     window.currentDropTarget = null;
+    if (window.hideDropOverlay) window.hideDropOverlay();   // sayfa değişirken artık kalmasın
     const { page, params } = route();
     const content = document.getElementById("page-root");
     content.innerHTML = "";
@@ -174,33 +187,59 @@
     });
   }
 
-  /* ---------- Global drag overlay (§53) ---------- */
+  /* ---------- Global drag overlay (§53) ----------
+     Kaplama iki nedenle ekranda takılı kalabiliyordu:
+     - UploadZone kendi drop'unda stopPropagation çağırıyor, belge seviyesindeki
+       temizlik hiç çalışmıyordu  → temizlik artık capture aşamasında.
+     - Sürükleme pencere dışında biterse (başka uygulamaya bırakma, Esc)
+       dragleave gelmiyordu       → nöbetçi zamanlayıcı ekledik; dragover
+       sürükleme sürdükçe düzenli tetiklendiği için zamanlayıcı hep tazelenir. */
   function setupGlobalDrag() {
     let overlay = null;
-    let depth = 0;
-    document.addEventListener("dragenter", (e) => {
-      if (![...e.dataTransfer.types].includes("Files")) return;
-      depth++;
+    let watchdog = null;
+
+    function show() {
       if (!overlay) {
-        overlay = el("div", { class: "drop-overlay" }, "PDF dosyalarınızı bırakın");
+        overlay = el("div", { class: "drop-overlay" }, "Dosyalarınızı buraya bırakın");
         document.body.append(overlay);
       }
-    });
-    document.addEventListener("dragleave", () => {
-      depth = Math.max(0, depth - 1);
-      if (depth === 0 && overlay) { overlay.remove(); overlay = null; }
-    });
-    document.addEventListener("dragover", (e) => e.preventDefault());
-    document.addEventListener("drop", (e) => {
-      e.preventDefault();
-      depth = 0;
+      clearTimeout(watchdog);
+      watchdog = setTimeout(hide, 1200);
+    }
+    function hide() {
+      clearTimeout(watchdog);
+      watchdog = null;
       if (overlay) { overlay.remove(); overlay = null; }
-      const paths = extractDropPaths(e);
+    }
+    window.hideDropOverlay = hide;
+
+    const hasFiles = (e) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+
+    document.addEventListener("dragover", (e) => {
+      if (!hasFiles(e)) return;   // sayfa/dosya sıralama sürüklemeleri kendi hedeflerinde
+      e.preventDefault();         // preventDefault olmadan drop hiç tetiklenmez
+      show();
+    });
+    // Pencereden çıkışta relatedTarget null olur; içeride öğeler arası geçiş değil
+    document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) hide(); });
+    document.addEventListener("drop", hide, true);
+    window.addEventListener("blur", hide);
+
+    document.addEventListener("drop", async (e) => {
+      if (e.defaultPrevented) return;   // bir bileşen zaten devraldı
+      e.preventDefault();
+      const status = toast("Dosyalar hazırlanıyor…", "info", { sticky: true });
+      let paths = [];
+      try {
+        paths = await resolveDropFiles(e, (msg) => status.update(msg));
+      } finally {
+        status.close();
+      }
       if (!paths.length) return;
       if (window.currentDropTarget) window.currentDropTarget(paths);
       else {
         window.stashFiles(paths);
-        toast("Dosyalar hazır — bir araç seçin.", "info");
+        toast(paths.length + " dosya hazır — bir araç seçin.", "info");
         location.hash = "#/tools";
       }
     });

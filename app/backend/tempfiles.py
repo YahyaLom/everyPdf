@@ -18,6 +18,8 @@ APP_TEMP_ROOT = Path(tempfile.gettempdir()) / "pdf-master-pro"
 THUMB_CACHE_DIR = APP_TEMP_ROOT / "thumb-cache"
 MAX_CACHE_AGE_SECONDS = 24 * 3600
 MAX_CACHE_BYTES = 512 * 1024 * 1024  # 512 MB disk önbellek üst sınırı
+DROP_PREFIX = "drop-"                # sürükle-bırak ile gelen dosyaların geçici kopyaları
+MAX_DROP_AGE_SECONDS = 6 * 3600
 
 
 def ensure_dirs() -> None:
@@ -57,6 +59,42 @@ def _trim_thumb_cache() -> None:
             f.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def sweep_dropped(max_age: int = MAX_DROP_AGE_SECONDS) -> None:
+    """Sürükle-bırak kopyalarından eskiyenleri siler.
+
+    Uygulama günlerce açık kalabildiği için açılıştaki sweep_stale() tek başına
+    yetmez; her yeni bırakmada ucuz bir temizlik yapılır.
+    """
+    ensure_dirs()
+    now = time.time()
+    for child in APP_TEMP_ROOT.glob(f"{DROP_PREFIX}*"):
+        try:
+            if now - child.stat().st_mtime > max_age:
+                shutil.rmtree(child, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def dropped_file_path(filename: str) -> Path:
+    """Sürükleyip bırakılan bir dosyanın yazılacağı geçici yolu üretir.
+
+    WebView2 bırakılan dosyanın disk yolunu JS'e vermez; arayüz içeriği yerel
+    sunucuya aktarır ve dosya buraya yazılır. Ad korunur (çıktı adları girdi
+    adından türetiliyor), her dosya kendi klasörüne yazılır ki aynı adlı iki
+    dosya birbirini ezmesin.
+    """
+    ensure_dirs()
+    raw = Path(filename or "").name
+    suffix = Path(raw).suffix
+    # Uzantı da kullanıcı verisidir: yalnızca harf/rakam bırak, uzunluğu sınırla
+    clean = re.sub(r"[^A-Za-z0-9]", "", suffix)[:12]
+    suffix = f".{clean}" if clean else ""
+    stem = safe_stem(Path(raw).stem, fallback="dosya")
+    workdir = APP_TEMP_ROOT / f"{DROP_PREFIX}{uuid.uuid4().hex[:12]}"
+    workdir.mkdir(parents=True, exist_ok=True)
+    return workdir / f"{stem}{suffix}"
 
 
 @contextlib.contextmanager
